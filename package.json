@@ -1,0 +1,22 @@
+{
+  "name": "sello-video-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Estudio programático en Remotion para videos verticales (TikTok/Reels/Shorts) del formato de stickers .sllo.",
+  "scripts": {
+    "dev": "remotion studio src/index.ts",
+    "render:cp1": "remotion render src/index.ts SelloDia1CP1 out/sello_dia1_checkpoint1.mp4 --codec=h264 --crf=20 --pixel-format=yuv420p --audio-codec=aac --concurrency=2",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.8.0"
+  }
+}

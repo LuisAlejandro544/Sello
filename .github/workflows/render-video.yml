@@ -1,0 +1,31 @@
+name: Render Sello Video (Manual)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout rama video
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Verificar TypeScript
+        run: npm run typecheck
+
+      - name: Renderizar Checkpoint 1 MP4
+        run: npm run render:cp1
+
+      - name: Subir artefacto MP4
+        uses: actions/upload-artifact@v4
+        with:
+          name: sello-dia1-checkpoint1
+          path: out/sello_dia1_checkpoint1.mp4
