@@ -22,7 +22,7 @@ Se creó **Sello Studio** (`android/`), aplicación Android instalable (`.APK`, 
    - **Bench (Arena de Benchmarks):** compara Sello (`lossless`, `clean-alpha`, `near-lossless ε=1`) contra **WebP Lossless (`libwebp v1.6.0`)**, **APNG Lossless**, **GIF Animado**, **MP4 H.264 (`MediaCodec OS`)** y **WebM VP9 (`MediaCodec OS`)**, con gráficas interactivas (Tamaño / Encode / Decode / PSNR) y botón para compartir reporte.
    - **Sistema:** inspector binario CRC32/IDX1 y diagnóstico de hardware (`32/64 bits`, RAM, librerías `.so` y encoders `MediaCodec`).
 4. **Workflow manual `.github/workflows/android-apk.yml`:**
-   - Activación exclusivamente por **`workflow_dispatch`**: verifica/prueba Rust, compila `libsello_jni.so` para `arm64-v8a` y `armeabi-v7a` (`nttld/setup-ndk@v1`), clona `libwebp v1.6.0`, compila el `.APK` con Gradle `9.6.0` y lo publica en **https://github.com/LuisAlejandro544/Sello/releases**.
+   - Activación exclusivamente por **`workflow_dispatch`**: verifica/prueba Rust, compila `libsello_jni.so` para `arm64-v8a` y `armeabi-v7a` (`nttld/setup-ndk@v1`), clona `libwebp v1.6.0`, compila el `.APK` con Gradle `9.6.0` y lo deja **únicamente como artefacto descargable en la pestaña Actions** (sin publicarlo en Releases).
 
 ---
 

@@ -2,7 +2,7 @@
 
 Formato binario propio de **stickers animados con audio**, diseñado desde cero en **Rust 1.101.0** (edición `2024`) con aritmética 100 % entera, compresión sin pérdida (`lossless`) y casi sin pérdida acotada (`near-lossless`), hasta **60 FPS** y **60 segundos**, pensado para reproducción instantánea en dispositivos de gama baja de **32 y 64 bits**.
 
-> **Estado actual:** El núcleo CLI funciona en Linux y Termux, y ya está añadida la app Android **Sello Studio** (`android/`, Kotlin `2.5.0`, AGP `9.5.3`, Gradle `9.6.0`, Compose BOM `2026.11.01`, `arm64-v8a` y `armeabi-v7a`) con **Arena de Benchmarks real** (WebP lossless `libwebp v1.6.0`, APNG, GIF, H.264 y VP9). Se compila y publica manualmente desde GitHub Actions (**`Sello Android APK (Manual)`**).
+> **Estado actual:** El núcleo CLI funciona en Linux y Termux, y ya está añadida la app Android **Sello Studio** (`android/`, Kotlin `2.5.0`, AGP `9.5.3`, Gradle `9.6.0`, Compose BOM `2026.11.01`, `arm64-v8a` y `armeabi-v7a`) con **Arena de Benchmarks real** (WebP lossless `libwebp v1.6.0`, APNG, GIF, H.264 y VP9). Se compila manualmente desde GitHub Actions (**`Sello Android APK (Manual)`**) como **artefacto de prueba** (sin publicarla en Releases).
 
 ---
 

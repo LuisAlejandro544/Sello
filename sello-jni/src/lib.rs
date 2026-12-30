@@ -115,12 +115,12 @@ pub extern "system" fn Java_com_sello_app_nativebridge_SelloNative_nativeGenerat
             let fc = frames.clamp(1, 3600) as u32;
             let fps_u = fps.clamp(1, 60) as u32;
             let eps = epsilon.clamp(0, 8) as u8;
-            let input = generate_synthetic_sticker(syn_scene, w, h, fc, fps_u, with_audio != 0);
+            let input = generate_synthetic_sticker(syn_scene, w, h, fc, fps_u, with_audio);
 
             let opts = EncodeOptions {
                 epsilon: eps,
                 gop_size: fps_u.min(60) as u16,
-                clean_alpha: clean_alpha != 0,
+                clean_alpha,
                 loop_playback: true,
             };
 
@@ -405,11 +405,11 @@ pub extern "system" fn Java_com_sello_app_nativebridge_SelloNative_nativeSeekFra
         .with_env(|env| -> JniResult<jboolean> {
             let _ = env;
             if handle == 0 {
-                return Ok(0);
+                return Ok(false);
             }
             let session = unsafe { &mut *(handle as *mut PlayerSession) };
             let target = frame_index.max(0) as u32;
-            Ok(if session.decoder.seek_to_frame(target).is_ok() { 1 } else { 0 })
+            Ok(session.decoder.seek_to_frame(target).is_ok())
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -474,8 +474,8 @@ pub extern "system" fn Java_com_sello_app_nativebridge_SelloNative_nativeEncodeS
             let opts = EncodeOptions {
                 epsilon: epsilon.clamp(0, 8) as u8,
                 gop_size: gop_size.clamp(1, 300) as u16,
-                clean_alpha: clean_alpha != 0,
-                loop_playback: loop_playback != 0,
+                clean_alpha,
+                loop_playback,
             };
             match StreamEncoder::new(
                 BufWriter::new(file),
@@ -503,11 +503,11 @@ pub extern "system" fn Java_com_sello_app_nativebridge_SelloNative_nativeEncodeP
     unowned
         .with_env(|env| -> JniResult<jboolean> {
             if handle == 0 {
-                return Ok(0);
+                return Ok(false);
             }
             let session = unsafe { &mut *(handle as *mut EncoderSession) };
             let bytes = read_bytes_from_java(env, &rgba)?;
-            Ok(if session.encoder.push_frame(&bytes).is_ok() { 1 } else { 0 })
+            Ok(session.encoder.push_frame(&bytes).is_ok())
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -588,7 +588,7 @@ pub extern "system" fn Java_com_sello_app_nativebridge_SelloNative_nativeCreateS
                 height.clamp(16, 1024) as u16,
                 frames.clamp(1, 300) as u32,
                 fps.clamp(1, 60) as u32,
-                with_audio != 0,
+                with_audio,
             );
             Ok(Box::into_raw(Box::new(input)) as jlong)
         })
@@ -650,16 +650,16 @@ pub extern "system" fn Java_com_sello_app_nativebridge_SelloNative_nativeAddBenc
     unowned
         .with_env(|env| -> JniResult<jboolean> {
             if handle == 0 {
-                return Ok(0);
+                return Ok(false);
             }
             let session = unsafe { &mut *(handle as *mut StickerInput) };
             let bytes = read_bytes_from_java(env, &rgba)?;
             let expected = session.width as usize * session.height as usize * 4;
             if bytes.len() != expected {
-                return Ok(0);
+                return Ok(false);
             }
             session.frames.push(bytes);
-            Ok(1)
+            Ok(true)
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -675,18 +675,18 @@ pub extern "system" fn Java_com_sello_app_nativebridge_SelloNative_nativeGetBenc
     unowned
         .with_env(|env| -> JniResult<jboolean> {
             if handle == 0 || index < 0 {
-                return Ok(0);
+                return Ok(false);
             }
             let session = unsafe { &*(handle as *const StickerInput) };
             let Some(frame) = session.frames.get(index as usize) else {
-                return Ok(0);
+                return Ok(false);
             };
             let cap = out_rgba.len(env)?;
             if cap < frame.len() {
-                return Ok(0);
+                return Ok(false);
             }
             write_bytes_to_java(env, &out_rgba, frame)?;
-            Ok(1)
+            Ok(true)
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -748,7 +748,7 @@ pub extern "system" fn Java_com_sello_app_nativebridge_SelloNative_nativeBenchSe
                 fps_num: base.fps_num,
                 fps_den: base.fps_den,
                 frames: base.frames.clone(),
-                audio: if include_audio != 0 {
+                audio: if include_audio {
                     base.audio.clone()
                 } else {
                     None
@@ -756,14 +756,13 @@ pub extern "system" fn Java_com_sello_app_nativebridge_SelloNative_nativeBenchSe
             };
             let raw_bytes = input.frames.iter().map(|f| f.len()).sum::<usize>();
             let eps = epsilon.clamp(0, 8) as u8;
-            let use_clean_alpha = clean_alpha != 0;
             let opts = EncodeOptions {
                 epsilon: eps,
                 gop_size: gop_size.clamp(1, 300) as u16,
-                clean_alpha: use_clean_alpha,
+                clean_alpha,
                 loop_playback: true,
             };
-            let (id, label, note) = if eps == 0 && !use_clean_alpha {
+            let (id, label, note) = if eps == 0 && !clean_alpha {
                 (
                     "sello_lossless",
                     "Sello Lossless (ε=0)",

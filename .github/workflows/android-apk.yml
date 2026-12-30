@@ -1,5 +1,6 @@
-# Flujo manual para compilar y publicar el .APK de Sello Studio (32 y 64 bits).
+# Flujo manual para compilar el .APK de pruebas de Sello Studio (32 y 64 bits).
 # Se ejecuta ÚNICAMENTE de forma manual desde la pestaña "Actions" de GitHub.
+# El APK se guarda SOLO como artefacto descargable del workflow (NO se publica en Releases).
 #
 # Incluye compilación real de:
 # - libsello_jni.so (núcleo Rust `sello` + APNG/GIF MIT/Apache-2.0 para benchmarks)
@@ -12,10 +13,10 @@ name: Sello Android APK (Manual)
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Etiqueta del Release en GitHub (ej. v0.2.0-apk)"
+      version_label:
+        description: "Etiqueta para nombrar el APK de prueba (ej. v0.2.0-test)"
         required: true
-        default: "v0.2.0-apk"
+        default: "v0.2.0-test"
         type: string
       build_type:
         description: "Tipo de APK (release o debug)"
@@ -25,11 +26,6 @@ on:
         options:
           - release
           - debug
-      prerelease:
-        description: "Marcar como pre-release"
-        required: false
-        default: true
-        type: boolean
       run_tests:
         description: "Ejecutar pruebas unitarias Rust antes de compilar"
         required: false
@@ -37,7 +33,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify-rust:
@@ -191,9 +187,9 @@ jobs:
         run: |
           mkdir -p release-apk
           if [ "${{ github.event.inputs.build_type }}" = "debug" ]; then
-            cp android/app/build/outputs/apk/debug/app-debug.apk "release-apk/SelloStudio-${{ github.event.inputs.tag }}-universal-debug.apk"
+            cp android/app/build/outputs/apk/debug/app-debug.apk "release-apk/SelloStudio-${{ github.event.inputs.version_label }}-universal-debug.apk"
           else
-            cp android/app/build/outputs/apk/release/app-release.apk "release-apk/SelloStudio-${{ github.event.inputs.tag }}-universal.apk"
+            cp android/app/build/outputs/apk/release/app-release.apk "release-apk/SelloStudio-${{ github.event.inputs.version_label }}-universal.apk"
           fi
           (
             cd release-apk
@@ -201,28 +197,9 @@ jobs:
           )
           ls -lh release-apk
 
-      - name: Subir artefacto APK
+      - name: Subir artefacto APK (descarga privada desde Actions)
         uses: actions/upload-artifact@v4
         with:
           name: sello-studio-apk
           path: release-apk/*
-
-      - name: Publicar APK en GitHub Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.inputs.tag }}
-          PRERELEASE: ${{ github.event.inputs.prerelease }}
-        run: |
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            echo "El release ${TAG} ya existe; actualizando APK..."
-            gh release upload "${TAG}" release-apk/* --clobber
-          else
-            EXTRA_ARGS=""
-            if [ "${PRERELEASE}" = "true" ]; then
-              EXTRA_ARGS="--prerelease"
-            fi
-            gh release create "${TAG}" release-apk/* \
-              --title "Sello Studio ${TAG}" \
-              --notes "App Android Sello Studio (arm64-v8a y armeabi-v7a) con Kotlin 2.5.0, AGP 9.5.3, Gradle 9.6.0, Compose BOM 2026.11.01, núcleo nativo Rust (libsello_jni.so) y Arena de Benchmarks con WebP lossless real (libwebp v1.6.0 BSD-3-Clause), APNG lossless, GIF animado, MP4 H.264 y WebM VP9 (MediaCodec OS)." \
-              ${EXTRA_ARGS}
-          fi
+          retention-days: 14
