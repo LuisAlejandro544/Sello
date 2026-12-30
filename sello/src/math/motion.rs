@@ -88,9 +88,90 @@ pub fn deserialize_block_modes(data: &[u8], count: usize) -> Result<(Vec<BlockMo
     Ok((out, pos))
 }
 
-/// Calcula `(sad, max_diff)` entre el bloque `(bx, by)` del fotograma actual y el
-/// bloque desplazado `(bx + dx, by + dy)` del fotograma de referencia.
-fn block_sad_and_max(
+/// Serializa los modos de bloque de forma compacta (para submodos P-frame `2` y `3`):
+/// - Etiquetas empaquetadas a 2 bits por bloque (4 bloques por byte):
+///   `0 = Skip`, `1 = CopyMv`, `2 = DeltaMv(0,0)`, `3 = DeltaMv(dx,dy)`.
+/// - Flujo separado de deltas `(ddx, ddy)` respecto al último vector usado (`i8` wrapping)
+///   para mejorar la compresión de `rANS` y `LZ-Sello`.
+pub fn serialize_block_modes_compact(modes: &[BlockMode]) -> Vec<u8> {
+    let tag_bytes = modes.len().div_ceil(4);
+    let mut out = vec![0u8; tag_bytes];
+    let mut mvs = Vec::with_capacity(modes.len());
+    let mut prev_dx = 0i8;
+    let mut prev_dy = 0i8;
+
+    for (i, &m) in modes.iter().enumerate() {
+        let code = match m {
+            BlockMode::Skip => 0u8,
+            BlockMode::CopyMv { dx, dy } => {
+                mvs.push(dx.wrapping_sub(prev_dx) as u8);
+                mvs.push(dy.wrapping_sub(prev_dy) as u8);
+                prev_dx = dx;
+                prev_dy = dy;
+                1u8
+            }
+            BlockMode::DeltaMv { dx: 0, dy: 0 } => 2u8,
+            BlockMode::DeltaMv { dx, dy } => {
+                mvs.push(dx.wrapping_sub(prev_dx) as u8);
+                mvs.push(dy.wrapping_sub(prev_dy) as u8);
+                prev_dx = dx;
+                prev_dy = dy;
+                3u8
+            }
+        };
+        out[i / 4] |= code << ((i % 4) * 2);
+    }
+
+    out.extend_from_slice(&mvs);
+    out
+}
+
+/// Deserializa modos empaquetados por [`serialize_block_modes_compact`].
+pub fn deserialize_block_modes_compact(data: &[u8], count: usize) -> Result<Vec<BlockMode>, String> {
+    let tag_bytes = count.div_ceil(4);
+    if data.len() < tag_bytes {
+        return Err("Cabecera de etiquetas de bloque truncada".into());
+    }
+    let mut out = Vec::with_capacity(count);
+    let mut mv_pos = tag_bytes;
+    let mut prev_dx = 0i8;
+    let mut prev_dy = 0i8;
+
+    for i in 0..count {
+        let code = (data[i / 4] >> ((i % 4) * 2)) & 0b11;
+        match code {
+            0 => out.push(BlockMode::Skip),
+            1 => {
+                if mv_pos + 2 > data.len() {
+                    return Err("Vector de movimiento truncado en CopyMv compacto".into());
+                }
+                let dx = prev_dx.wrapping_add(data[mv_pos] as i8);
+                let dy = prev_dy.wrapping_add(data[mv_pos + 1] as i8);
+                mv_pos += 2;
+                prev_dx = dx;
+                prev_dy = dy;
+                out.push(BlockMode::CopyMv { dx, dy });
+            }
+            2 => out.push(BlockMode::DeltaMv { dx: 0, dy: 0 }),
+            3 => {
+                if mv_pos + 2 > data.len() {
+                    return Err("Vector de movimiento truncado en DeltaMv compacto".into());
+                }
+                let dx = prev_dx.wrapping_add(data[mv_pos] as i8);
+                let dy = prev_dy.wrapping_add(data[mv_pos + 1] as i8);
+                mv_pos += 2;
+                prev_dx = dx;
+                prev_dy = dy;
+                out.push(BlockMode::DeltaMv { dx, dy });
+            }
+            _ => unreachable!(),
+        }
+    }
+    Ok(out)
+}
+
+/// Calcula `(sad, max_diff)` con salida temprana si `sad` ya alcanza `sad_limit`.
+fn block_sad_and_max_limit(
     cur: &[u8],
     prev: &[u8],
     width: usize,
@@ -99,6 +180,7 @@ fn block_sad_and_max(
     by: usize,
     dx: i32,
     dy: i32,
+    sad_limit: u32,
 ) -> (u32, u8) {
     let bw = BLOCK_SIZE.min(width - bx);
     let bh = BLOCK_SIZE.min(height - by);
@@ -108,18 +190,23 @@ fn block_sad_and_max(
     for y in 0..bh {
         let cy = by + y;
         let ry = (cy as i32 + dy) as usize;
-        for x in 0..bw {
-            let cx = bx + x;
-            let rx = (cx as i32 + dx) as usize;
-            let ci = (cy * width + cx) * 4;
-            let ri = (ry * width + rx) * 4;
-            for c in 0..4 {
-                let d = cur[ci + c].abs_diff(prev[ri + c]);
-                sad += d as u32;
-                if d > max_diff {
-                    max_diff = d;
-                }
+        let mut ci = (cy * width + bx) * 4;
+        let mut ri = (ry * width + (bx as i32 + dx) as usize) * 4;
+        for _ in 0..bw {
+            let d0 = cur[ci].abs_diff(prev[ri]);
+            let d1 = cur[ci + 1].abs_diff(prev[ri + 1]);
+            let d2 = cur[ci + 2].abs_diff(prev[ri + 2]);
+            let d3 = cur[ci + 3].abs_diff(prev[ri + 3]);
+            sad += d0 as u32 + d1 as u32 + d2 as u32 + d3 as u32;
+            let md = d0.max(d1).max(d2).max(d3);
+            if md > max_diff {
+                max_diff = md;
             }
+            ci += 4;
+            ri += 4;
+        }
+        if sad >= sad_limit {
+            return (sad, max_diff);
         }
     }
     (sad, max_diff)
@@ -135,8 +222,9 @@ fn is_valid_mv(width: usize, height: usize, bx: usize, by: usize, dx: i32, dy: i
     rx0 >= 0 && ry0 >= 0 && rx0 + bw <= width as i32 && ry0 + bh <= height as i32
 }
 
-/// Busca el mejor modo temporal para un bloque `8×8` usando Diamond Search entero.
-pub fn find_best_block_mode(
+/// Busca el mejor modo temporal para un bloque `8×8` usando Diamond Search entero
+/// con salida temprana y vector semilla predicho desde un bloque vecino.
+pub fn find_best_block_mode_with_hint(
     cur: &[u8],
     prev: &[u8],
     width: usize,
@@ -144,8 +232,10 @@ pub fn find_best_block_mode(
     bx: usize,
     by: usize,
     epsilon: u8,
+    hint_mv: (i32, i32),
 ) -> BlockMode {
-    let (zero_sad, zero_max) = block_sad_and_max(cur, prev, width, height, bx, by, 0, 0);
+    let (zero_sad, zero_max) =
+        block_sad_and_max_limit(cur, prev, width, height, bx, by, 0, 0, u32::MAX);
     if zero_max <= epsilon {
         return BlockMode::Skip;
     }
@@ -154,6 +244,23 @@ pub fn find_best_block_mode(
     let mut best_dy = 0i32;
     let mut best_sad = zero_sad;
     let mut best_max = zero_max;
+
+    // Evalúa primero el vector semilla vecino si es distinto de cero y válido.
+    let (hdx, hdy) = hint_mv;
+    if (hdx != 0 || hdy != 0)
+        && hdx.abs() <= SEARCH_RANGE
+        && hdy.abs() <= SEARCH_RANGE
+        && is_valid_mv(width, height, bx, by, hdx, hdy)
+    {
+        let (sad, max_d) =
+            block_sad_and_max_limit(cur, prev, width, height, bx, by, hdx, hdy, best_sad);
+        if sad < best_sad {
+            best_sad = sad;
+            best_max = max_d;
+            best_dx = hdx;
+            best_dy = hdy;
+        }
+    }
 
     // Búsqueda jerárquica en diamante (pasos 4 -> 2 -> 1), muy rápida en CPU.
     for step in [4i32, 2, 1] {
@@ -171,7 +278,9 @@ pub fn find_best_block_mode(
                 if !is_valid_mv(width, height, bx, by, ndx, ndy) {
                     continue;
                 }
-                let (sad, max_d) = block_sad_and_max(cur, prev, width, height, bx, by, ndx, ndy);
+                let (sad, max_d) = block_sad_and_max_limit(
+                    cur, prev, width, height, bx, by, ndx, ndy, best_sad,
+                );
                 if sad < best_sad {
                     best_sad = sad;
                     best_max = max_d;
@@ -189,7 +298,7 @@ pub fn find_best_block_mode(
             dy: best_dy as i8,
         }
     } else if best_sad + 16 < zero_sad {
-        // Solo paga los 2 bytes de vector si realmente reduce significativamente el residuo.
+        // Solo paga el vector si realmente reduce significativamente el residuo.
         BlockMode::DeltaMv {
             dx: best_dx as i8,
             dy: best_dy as i8,
@@ -199,20 +308,38 @@ pub fn find_best_block_mode(
     }
 }
 
-/// Construye el fotograma predicho completo a partir de `prev` y la lista de `modes`.
-pub fn build_motion_prediction(
+/// Busca el mejor modo temporal para un bloque `8×8` partiendo desde `(0, 0)`.
+pub fn find_best_block_mode(
+    cur: &[u8],
+    prev: &[u8],
+    width: usize,
+    height: usize,
+    bx: usize,
+    by: usize,
+    epsilon: u8,
+) -> BlockMode {
+    find_best_block_mode_with_hint(cur, prev, width, height, bx, by, epsilon, (0, 0))
+}
+
+/// Construye el fotograma predicho reutilizando un buffer `pred` ya asignado.
+pub fn build_motion_prediction_into(
     prev: &[u8],
     width: usize,
     height: usize,
     modes: &[BlockMode],
-) -> Result<Vec<u8>, String> {
+    pred: &mut Vec<u8>,
+) -> Result<(), String> {
     let blocks_x = width.div_ceil(BLOCK_SIZE);
     let blocks_y = height.div_ceil(BLOCK_SIZE);
     if modes.len() != blocks_x * blocks_y {
         return Err("Cantidad de modos temporales no coincide con el tamaño del fotograma".into());
     }
 
-    let mut pred = vec![0u8; width * height * 4];
+    let total_bytes = width * height * 4;
+    if pred.len() != total_bytes {
+        pred.resize(total_bytes, 0);
+    }
+
     for by_idx in 0..blocks_y {
         let by = by_idx * BLOCK_SIZE;
         let bh = BLOCK_SIZE.min(height - by);
@@ -241,6 +368,18 @@ pub fn build_motion_prediction(
         }
     }
 
+    Ok(())
+}
+
+/// Construye el fotograma predicho completo a partir de `prev` y la lista de `modes`.
+pub fn build_motion_prediction(
+    prev: &[u8],
+    width: usize,
+    height: usize,
+    modes: &[BlockMode],
+) -> Result<Vec<u8>, String> {
+    let mut pred = Vec::new();
+    build_motion_prediction_into(prev, width, height, modes, &mut pred)?;
     Ok(pred)
 }
 
@@ -293,5 +432,20 @@ mod tests {
         let (back, consumed) = deserialize_block_modes(&raw, 1).unwrap();
         assert_eq!(consumed, raw.len());
         assert_eq!(back, vec![mode]);
+    }
+
+    #[test]
+    fn modos_compactos_roundtrip_exacto() {
+        let modes = vec![
+            BlockMode::Skip,
+            BlockMode::CopyMv { dx: 3, dy: -2 },
+            BlockMode::DeltaMv { dx: 0, dy: 0 },
+            BlockMode::DeltaMv { dx: 4, dy: -1 },
+            BlockMode::DeltaMv { dx: -8, dy: 8 },
+            BlockMode::Skip,
+        ];
+        let packed = serialize_block_modes_compact(&modes);
+        let unpacked = deserialize_block_modes_compact(&packed, modes.len()).unwrap();
+        assert_eq!(unpacked, modes);
     }
 }

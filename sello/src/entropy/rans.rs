@@ -73,9 +73,24 @@ fn build_cum_freqs(freqs: &[u16; 256]) -> [u16; 256] {
     cum
 }
 
-/// Codifica `input` usando rANS de 32 bits.
+/// Precalcula el multiplicador recíproco entero exacto para dividir `x < 2^31` entre `f ∈ 1..=4096`.
 ///
-/// Formato de salida:
+/// Garantiza `((x as u64) * (rcp as u64)) >> shift == x / f` sin divisiones ni punto flotante,
+/// produciendo exactamente el mismo resultado en arquitecturas de 32 y 64 bits.
+#[inline]
+fn build_reciprocal(f: u16) -> (u32, u8) {
+    if f <= 1 {
+        return (1u32 << 31, 31);
+    }
+    let l = 32 - ((f - 1) as u32).leading_zeros();
+    let shift = 31 + l;
+    let rcp = (((1u64 << shift) + f as u64 - 1) / f as u64) as u32;
+    (rcp, shift as u8)
+}
+
+/// Codifica `input` usando rANS de 32 bits sin divisiones en el bucle caliente.
+///
+/// Formato de salida (100 % compatible con v1):
 /// - `orig_len`: `u32` little-endian
 /// - `sym_count`: `u16` little-endian (número de símbolos con frecuencia > 0)
 /// - Tabla dispersa: `sym_count` entradas `(sym: u8, freq: u16)`
@@ -91,7 +106,23 @@ pub fn encode(input: &[u8]) -> Vec<u8> {
     let freqs = build_normalized_freqs(input);
     let cum = build_cum_freqs(&freqs);
 
-    let active_syms: Vec<usize> = (0..256).filter(|&s| freqs[s] > 0).collect();
+    let mut active_syms = Vec::with_capacity(256);
+    let mut rcp = [0u32; 256];
+    let mut rcp_shift = [0u8; 256];
+    let mut max_states = [0u32; 256];
+    const RANS_NORM_SHIFT: u32 = (RANS_L >> PROB_BITS) << 8; // 1 << 19
+
+    for s in 0..256 {
+        let f = freqs[s];
+        if f > 0 {
+            active_syms.push(s);
+            let (m, sh) = build_reciprocal(f);
+            rcp[s] = m;
+            rcp_shift[s] = sh;
+            max_states[s] = RANS_NORM_SHIFT * (f as u32);
+        }
+    }
+
     out.extend_from_slice(&(active_syms.len() as u16).to_le_bytes());
     for &s in &active_syms {
         out.push(s as u8);
@@ -105,16 +136,18 @@ pub fn encode(input: &[u8]) -> Vec<u8> {
         let s = byte as usize;
         let f = freqs[s] as u32;
         let start = cum[s] as u32;
+        let max_state = max_states[s];
 
-        // Renormalización: mantiene `state` en `[RANS_L, 256 * RANS_L)`.
-        let max_state = ((RANS_L >> PROB_BITS) << 8) * f;
+        // Renormalización: mantiene `state` en `[RANS_L, 256 * RANS_L)` y `< 2^31`.
         while state >= max_state {
             stream_rev.push((state & 0xFF) as u8);
             state >>= 8;
         }
 
-        // Paso rANS exacto: `C(s, x) = floor(x / f) * M + (x mod f) + start`.
-        state = ((state / f) << PROB_BITS) + (state % f) + start;
+        // Paso rANS exacto sin división: `q = floor(state / f)` con recíproco precalculado.
+        let q = (((state as u64) * (rcp[s] as u64)) >> rcp_shift[s]) as u32;
+        let r = state - q * f;
+        state = (q << PROB_BITS) + r + start;
     }
 
     out.extend_from_slice(&state.to_le_bytes());
@@ -224,5 +257,22 @@ mod tests {
         let enc = encode(&src);
         let dec = decode(&enc).unwrap();
         assert_eq!(dec, src);
+    }
+
+    #[test]
+    fn reciproco_rans_coincide_con_division_entera_exacta() {
+        for &f in &[1u16, 2, 3, 5, 7, 15, 16, 127, 255, 256, 1023, 2048, 2049, 4095, 4096] {
+            let (rcp, sh) = build_reciprocal(f);
+            let max_state = ((RANS_L >> PROB_BITS) << 8) * (f as u32);
+            let samples = [0u32, 1, f as u32 - 1, f as u32, f as u32 + 1, RANS_L, max_state - 1];
+            for &x in &samples {
+                if x < max_state {
+                    let q = (((x as u64) * (rcp as u64)) >> sh) as u32;
+                    let r = x - q * (f as u32);
+                    assert_eq!(q, x / (f as u32), "fallo q para f={f}, x={x}");
+                    assert_eq!(r, x % (f as u32), "fallo r para f={f}, x={x}");
+                }
+            }
+        }
     }
 }

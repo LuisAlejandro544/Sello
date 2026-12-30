@@ -31,7 +31,9 @@ fn flush_literals(out: &mut Vec<u8>, lits: &[u8]) {
     }
 }
 
-/// Comprime `input` usando `LZ-Sello` sin pérdida.
+const CHAIN_DEPTH: usize = 4;
+
+/// Comprime `input` usando `LZ-Sello` sin pérdida con cadena hash corta.
 pub fn compress(input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len() + 8);
     // Cabecera de 4 bytes: tamaño original sin comprimir (permite pre-alocar en decode).
@@ -41,44 +43,67 @@ pub fn compress(input: &[u8]) -> Vec<u8> {
     }
 
     let mut head = vec![u32::MAX; HASH_SIZE];
+    let mut prev_chain = vec![u32::MAX; input.len()];
     let mut pos = 0usize;
     let mut lit_start = 0usize;
 
     while pos + MIN_MATCH <= input.len() {
         let h = hash3(input, pos);
-        let prev = head[h];
+        let mut cand = head[h];
+        prev_chain[pos] = cand;
         head[h] = pos as u32;
 
-        if prev != u32::MAX {
-            let prev_idx = prev as usize;
+        let max_len = (input.len() - pos).min(MAX_MATCH);
+        let mut best_len = 0usize;
+        let mut best_dist = 0usize;
+        let mut steps = 0usize;
+
+        while cand != u32::MAX && steps < CHAIN_DEPTH {
+            let prev_idx = cand as usize;
             let dist = pos - prev_idx;
-            if dist > 0 && dist <= WINDOW_SIZE && input[prev_idx..prev_idx + 3] == input[pos..pos + 3] {
-                let max_len = (input.len() - pos).min(MAX_MATCH);
+            if dist == 0 || dist > WINDOW_SIZE {
+                break;
+            }
+            if input[prev_idx] == input[pos]
+                && input[prev_idx + 1] == input[pos + 1]
+                && input[prev_idx + 2] == input[pos + 2]
+            {
                 let mut len = 3usize;
                 while len < max_len && input[prev_idx + len] == input[pos + len] {
                     len += 1;
                 }
-
-                // Solo emite coincidencia si ahorra espacio o empata frente a literales.
-                if len >= 4 || (len == 3 && lit_start == pos) {
-                    if lit_start < pos {
-                        flush_literals(&mut out, &input[lit_start..pos]);
+                if len > best_len {
+                    best_len = len;
+                    best_dist = dist;
+                    if best_len == max_len {
+                        break;
                     }
-                    out.push(0x80 | ((len - MIN_MATCH) as u8));
-                    out.extend_from_slice(&(dist as u16).to_le_bytes());
-
-                    // Actualiza la tabla hash para las posiciones intermedias (acelera matches en cadena).
-                    let end = pos + len;
-                    let mut p = pos + 1;
-                    while p < end && p + MIN_MATCH <= input.len() {
-                        head[hash3(input, p)] = p as u32;
-                        p += 1;
-                    }
-                    pos = end;
-                    lit_start = pos;
-                    continue;
                 }
             }
+            cand = prev_chain[prev_idx];
+            steps += 1;
+        }
+
+        // Solo emite coincidencia si ahorra espacio o empata frente a literales.
+        if best_len >= 4 || (best_len == 3 && lit_start == pos) {
+            if lit_start < pos {
+                flush_literals(&mut out, &input[lit_start..pos]);
+            }
+            out.push(0x80 | ((best_len - MIN_MATCH) as u8));
+            out.extend_from_slice(&(best_dist as u16).to_le_bytes());
+
+            // Enlaza la tabla hash para las posiciones intermedias.
+            let end = pos + best_len;
+            let mut p = pos + 1;
+            while p < end && p + MIN_MATCH <= input.len() {
+                let hp = hash3(input, p);
+                prev_chain[p] = head[hp];
+                head[hp] = p as u32;
+                p += 1;
+            }
+            pos = end;
+            lit_start = pos;
+            continue;
         }
         pos += 1;
     }
@@ -124,10 +149,16 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>, String> {
             if out.len() + len > orig_len {
                 return Err("Desbordamiento de coincidencia LZ-Sello".into());
             }
-            // Copia byte a byte para soportar coincidencias solapadas (RLE implícito).
-            for _ in 0..len {
-                let b = out[out.len() - dist];
-                out.push(b);
+            if dist >= len {
+                // Copia en bloque rápida cuando no existe solapamiento.
+                let src_start = out.len() - dist;
+                out.extend_from_within(src_start..src_start + len);
+            } else {
+                // Copia byte a byte para coincidencias solapadas (RLE implícito).
+                for _ in 0..len {
+                    let b = out[out.len() - dist];
+                    out.push(b);
+                }
             }
         }
     }

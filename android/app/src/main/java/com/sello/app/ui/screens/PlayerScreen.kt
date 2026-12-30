@@ -81,8 +81,10 @@ import com.sello.app.ui.theme.SelloTeal
 import com.sello.app.ui.theme.SelloTextMuted
 import com.sello.app.ui.theme.SelloTextPrimary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
@@ -161,6 +163,8 @@ fun PlayerScreen(
             }
 
             var audioTrack: AudioTrack? = null
+            var audioQueue: Channel<ShortArray>? = null
+            var audioJob: kotlinx.coroutines.Job? = null
             try {
                 val hdrJson = SelloNative.nativeGetPlayerHeader(handle)
                 val hdr = repository.parsePlayerHeader(hdrJson)
@@ -190,7 +194,7 @@ fun PlayerScreen(
                         chConfig,
                         AudioFormat.ENCODING_PCM_16BIT,
                     ).coerceAtLeast(4096)
-                    audioTrack = AudioTrack.Builder()
+                    val track = AudioTrack.Builder()
                         .setAudioAttributes(
                             AudioAttributes.Builder()
                                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -204,10 +208,26 @@ fun PlayerScreen(
                                 .setChannelMask(chConfig)
                                 .build(),
                         )
-                        .setBufferSizeInBytes(minBuf * 2)
+                        .setBufferSizeInBytes(minBuf * 4)
                         .setTransferMode(AudioTrack.MODE_STREAM)
                         .build()
-                    audioTrack.play()
+                    track.play()
+                    audioTrack = track
+
+                    // Cola dedicada e hilo propio para que decodificación/delay de video nunca corten el audio.
+                    val queue = Channel<ShortArray>(capacity = 32)
+                    audioQueue = queue
+                    audioJob = launch(Dispatchers.IO) {
+                        for (pcm in queue) {
+                            if (!isActive) break
+                            if (audioEnabled && isPlaying && pcm.isNotEmpty()) {
+                                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                    track.play()
+                                }
+                                track.write(pcm, 0, pcm.size)
+                            }
+                        }
+                    }
                 }
 
                 var fpsWindowStart = System.nanoTime()
@@ -219,6 +239,9 @@ fun PlayerScreen(
                     if (reqSeek != null) {
                         pendingSeekFrame = null
                         SelloNative.nativeSeekFrame(handle, reqSeek.coerceIn(0, (hdr.frameCount - 1).coerceAtLeast(0)))
+                        while (audioQueue?.tryReceive()?.isSuccess == true) {
+                            // Descarta chunks de audio anteriores al salto.
+                        }
                         audioTrack?.pause()
                         audioTrack?.flush()
                         if (isPlaying && audioEnabled) audioTrack?.play()
@@ -227,6 +250,9 @@ fun PlayerScreen(
 
                     val step = stepRequest
                     if (!isPlaying && step == 0) {
+                        if (audioTrack?.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                            audioTrack.pause()
+                        }
                         delay(25)
                         continue
                     }
@@ -248,10 +274,6 @@ fun PlayerScreen(
                             bmpIdx = 1 - bmpIdx
                             targetBmp.copyPixelsFromBuffer(ByteBuffer.wrap(rgbaBuf))
 
-                            val frameIdx = metaBuf[0]
-                            val tsMs = metaBuf[1]
-                            val isKf = metaBuf[2] == 1
-
                             val frameIntervalNs =
                                 ((1_000_000_000.0 * hdr.fpsDen) / (hdr.fpsNum.coerceAtLeast(1) * speed.coerceAtLeast(0.25f))).toLong()
                             val now = System.nanoTime()
@@ -270,18 +292,15 @@ fun PlayerScreen(
                             }
 
                             currentBitmap = targetBmp
-                            currentFrame = frameIdx
-                            currentTimestampMs = tsMs
-                            isCurrentKeyframe = isKf
+                            currentFrame = metaBuf[0]
+                            currentTimestampMs = metaBuf[1]
+                            isCurrentKeyframe = metaBuf[2] == 1
                             lastDecodeMs = decMs
                         }
                         2 -> {
                             val count = metaBuf[1]
-                            if (audioEnabled && isPlaying && count > 0 && audioTrack != null) {
-                                if (audioTrack.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                                    audioTrack.play()
-                                }
-                                audioTrack.write(audioBuf, 0, count)
+                            if (audioEnabled && isPlaying && count > 0 && audioQueue != null) {
+                                audioQueue.trySend(audioBuf.copyOf(count))
                             }
                         }
                         0 -> {
@@ -300,6 +319,8 @@ fun PlayerScreen(
                     }
                 }
             } finally {
+                audioQueue?.close()
+                audioJob?.cancel()
                 try {
                     audioTrack?.stop()
                     audioTrack?.release()

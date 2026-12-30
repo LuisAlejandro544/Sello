@@ -57,11 +57,13 @@ El canal **Alpha (`A`)** se codifica como plano independiente. En modo `near-los
 ### 3.2. Modo Paleta Exacta (`≤ 256` colores únicos)
 Si un fotograma tiene `256` o menos colores RGBA únicos (típico en stickers ilustrados, UI o texto), el codificador lo indexa sin pérdida a 1 byte por píxel (`palette` + `indices`), aplicando predicción espacial/temporal sobre los índices antes de la entropía.
 
-### 3.3. Predicción temporal (P-frames) y estimación de movimiento
-- División en bloques de **`8 × 8`** píxeles.
-- **SKIP:** si un bloque es idéntico al anterior (`|Δ| ≤ ε`), se codifica con una sola bandera `SKIP` (coste mínimo en fondos fijos o bordes transparentes).
-- **Motion Vector (Diamond Search entero `±8 px`):** busca un bloque similar en el fotograma previo y almacena únicamente el vector `(dx, dy)` + residuo mínimo.
-- **Intra fallback:** si el residuo temporal no mejora frente a la predicción espacial, el bloque se codifica como intra.
+### 3.3. Predicción temporal (P-frames inteligentes) y estimación de movimiento
+- **Detección de FPS nativos:** `clamp_target_fps` impide duplicar un video de menor tasa (p. ej. `30 fps` → `60 fps`), evitando inflar el tamaño con pares repetidos.
+- División en bloques de **`8 × 8`** píxeles con **salida temprana** en SAD y semilla de movimiento del bloque vecino.
+- **SKIP:** si un bloque es idéntico al anterior (`|Δ| ≤ ε`), se codifica con una sola bandera `SKIP`.
+- **CopyMv / DeltaMv (Diamond Search entero `±8 px`):** busca el bloque más similar en el fotograma previo. Los submodos inteligentes **`2` (`YCoCg-R`, `ε = 0`)** y **`3` (`RGBA` directo, `ε > 0`)** empaquetan las etiquetas en **2 bits** + deltas MV y aplican **predicción espacial adaptativa 2D por fila** sobre los residuos temporales (manteniendo compatibilidad de lectura con submodo `1` disperso v1).
+- **Omisión de planos vacíos:** si todos los bloques son `Skip`/`CopyMv`, el P-frame no emite planos residuales.
+- **Intra fallback:** solo sustituye un P-frame por un keyframe si supera `width * height` bytes y el I-frame ahorra al menos `1 KiB`.
 
 ### 3.4. Predicción espacial (`MED` / `Paeth` / `Left` / `Up` / `Avg` / `None`)
 Cada fila o plano selecciona el predictor de menor suma de absolutos (SAD), priorizando **MED (Median Edge Detector)** por su precisión en bordes duros y texturas de video.
@@ -77,8 +79,8 @@ Cada fila o plano selecciona el predictor de menor suma de absolutos (SAD), prio
 Cada plano o bloque elige el método más pequeño entre:
 1. **`Raw`:** sin comprimir (evita expansión ante ruido puro).
 2. **`RLE0 + Golomb-Rice adaptativo`:** ultra veloz en decodificación en gama baja; excelente en residuos temporales escasos.
-3. **`LZ-Sello` (hash chain rápido):** comprime repeticiones 2D, planos y texturas antes de la etapa de entropía.
-4. **`rANS` de 32 bits (Range Asymmetric Numeral Systems, normalización a `2^12`):** se acerca a la entropía de Shannon con multiplicaciones/desplazamientos enteros.
+3. **`LZ-Sello` (cadena hash corta de 4 intentos):** comprime repeticiones 2D, planos y texturas antes de la etapa de entropía; usa `extend_from_within` en copias sin solapamiento.
+4. **`rANS` de 32 bits (Range Asymmetric Numeral Systems, normalización a `2^12`):** se acerca a la entropía de Shannon usando **multiplicación entera recíproca precalculada** (sin divisiones ni módulo en el bucle de codificación) y tabla de búsqueda L1 de `4 KiB` al decodificar.
 
 ### 3.7. Códec de audio entero propio
 1. Lifting **Mid/Side** reversible bit a bit (`S = L - R`, `M = R + (S >> 1)`).

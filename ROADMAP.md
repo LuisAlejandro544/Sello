@@ -36,15 +36,21 @@ Se creó **Sello Studio** (`android/`), aplicación Android instalable (`.APK`, 
 
 ---
 
-## Prioridad #3: Mejoras matemáticas de compresión (Fase 2 del códec)
+## Prioridad #3: Mejoras matemáticas y de CPU del núcleo Rust (Fase 2 del códec)
 
-Basadas en las mediciones reales ya obtenidas (donde v0.1 ya superó a APNG, GIF y H.264 RGB lossless en video, y a VP9 lossless en gráficos):
-- **Deltas sobre paleta e indexado de 1–4 bits** (cuando un fotograma tiene `<= 16` o `<= 4` colores únicos) para superar a WebP lossless también en stickers gráficos.
-- **Modelado de contexto de orden 1** en `rANS` y tablas adaptativas por bloque.
-- **Predicción espacial sobre residuos temporales** en P-frames (`cur - pred`).
-- **Partición adaptativa de bloques** (`16×16` / `8×8` / `4×4`) y búsqueda de movimiento refinada.
-- **Transformada wavelet entera opcional** (Haar / 5-3 reversible) para evaluar mejora en video fotográfico.
-- **Benchmarks completos** con videos reales en `256×256`, `512×512` y `1024×1024` a 30 y 60 FPS (con y sin audio) dentro del `.APK` y en GitHub Actions.
+Basadas en las mediciones reales ya obtenidas (CLI y prueba real `ssstik_io` en teléfono):
+- **Implementado en código (pendiente compilar/probar en GitHub Actions):**
+  - **P-frames inteligentes (`submodos 2 y 3`):** residuo temporal en `YCoCg-R` (lossless) o `RGBA` directo (near-lossless) con **predicción espacial adaptativa 2D por fila**, modos compactos de 2 bits + deltas MV y semilla de movimiento vecino.
+  - **`rANS` sin divisiones:** multiplicación entera recíproca precalculada (idéntica en 32 y 64 bits).
+  - **Doble buffer y reutilización de memoria:** `StreamEncoder` (incluido audio bajo demanda) y `StreamingDecoder` (`next_event_ref()` sin clonar frames por iteración) + `extend_from_within` y cadena hash corta (4 intentos) en `LZ-Sello` + salida temprana en `motion.rs`.
+  - **Tope automático de FPS del origen:** `clamp_target_fps` en Rust, `ffprobe` en CLI y `MediaExtractor` en Android para impedir duplicar videos de 30 fps a 60 fps.
+  - **Audio desacoplado en `PlayerScreen.kt`:** `AudioTrack` (`minBuf * 4`) en corrutina independiente con `Channel<ShortArray>`.
+- **Pendiente para siguientes iteraciones:**
+  - **Deltas sobre paleta e indexado de 1–4 bits** (cuando un fotograma tiene `<= 16` o `<= 4` colores únicos) para superar a WebP lossless también en stickers gráficos.
+  - **Modelado de contexto de orden 1** en `rANS` y tablas adaptativas por bloque.
+  - **Partición adaptativa de bloques** (`16×16` / `8×8` / `4×4`) y búsqueda de movimiento refinada.
+  - **Transformada wavelet entera opcional** (Haar / 5-3 reversible) para evaluar mejora en video fotográfico.
+  - **Benchmarks completos** con videos reales en `256×256`, `512×512` y `1024×1024` (con y sin audio) dentro del `.APK` y en GitHub Actions.
 
 ---
 

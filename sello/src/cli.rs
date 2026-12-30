@@ -12,7 +12,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use crate::bench::run_benchmark;
 use crate::bench::synthetic::{SyntheticScene, generate_synthetic_sticker};
 use crate::codec::{
-    AudioTrack, EncodeOptions, StickerInput, StreamEncoder, decode_sticker, inspect_sticker,
+    AudioTrack, EncodeOptions, StickerInput, StreamEncoder, clamp_target_fps, decode_sticker,
+    inspect_sticker,
 };
 use crate::container::{
     FLAG_CLEAN_ALPHA, FLAG_HAS_AUDIO, FLAG_LOOP, FLAG_NEAR_LOSSLESS, ResolutionPreset,
@@ -171,6 +172,55 @@ pub enum Commands {
     },
 }
 
+/// Detecta la tasa de fotogramas real `(fps_num, fps_den)` de un video usando `ffprobe`.
+pub fn probe_video_fps(path: &Path) -> Option<(u32, u32)> {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=avg_frame_rate,r_frame_rate",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some((n_str, d_str)) = trimmed.split_once('/') else {
+            continue;
+        };
+        if let (Ok(n), Ok(d)) = (n_str.parse::<u32>(), d_str.parse::<u32>())
+            && n > 0
+            && d > 0
+        {
+            return Some((n, d));
+        }
+    }
+    None
+}
+
+/// Resuelve los FPS efectivos sin duplicar fotogramas si el origen tiene menor tasa.
+fn resolve_effective_fps(path: &Path, requested_fps: u32) -> (u32, u32) {
+    let Some((src_n, src_d)) = probe_video_fps(path) else {
+        return (requested_fps.clamp(1, 60), 1);
+    };
+    let (eff_n, eff_d, clamped) = clamp_target_fps(src_n, src_d, requested_fps);
+    if clamped {
+        eprintln!(
+            "Aviso: el video origen es de ~{eff_n} fps; se ajustó de {requested_fps} a {eff_n} fps para no duplicar fotogramas."
+        );
+    }
+    (eff_n, eff_d)
+}
+
 /// Codifica un video real leyendo **1 fotograma RGBA a la vez** desde ffmpeg (RAM mínima).
 #[allow(clippy::too_many_arguments)]
 pub fn encode_video_streaming_to_file(
@@ -189,11 +239,13 @@ pub fn encode_video_streaming_to_file(
         return Err(format!("No existe el archivo de entrada: {}", path.display()));
     }
 
+    let (eff_fps, eff_fps_den) = resolve_effective_fps(path, fps);
+
     let eff_frames = match duration_secs {
-        Some(d) => ((d.clamp(0.1, 60.0) * fps.max(1) as f64).round() as u32).clamp(1, 3600),
+        Some(d) => ((d.clamp(0.1, 60.0) * eff_fps.max(1) as f64).round() as u32).clamp(1, 3600),
         None => max_frames.clamp(1, 3600),
     };
-    let eff_dur = eff_frames as f64 / fps.max(1) as f64;
+    let eff_dur = eff_frames as f64 / eff_fps.max(1) as f64;
 
     let audio = if include_audio {
         load_audio_via_ffmpeg(path, 24000, start_secs, eff_dur)
@@ -204,9 +256,10 @@ pub fn encode_video_streaming_to_file(
     let out_file = File::create(output_path)
         .map_err(|e| format!("No se pudo crear {}: {e}", output_path.display()))?;
     let writer = BufWriter::new(out_file);
-    let mut encoder = StreamEncoder::new(writer, width, height, fps, 1, audio, options)?;
+    let mut encoder =
+        StreamEncoder::new(writer, width, height, eff_fps, eff_fps_den, audio, options)?;
 
-    let scale = format!("scale={width}:{height}:flags=lanczos,fps={fps}");
+    let scale = format!("scale={width}:{height}:flags=lanczos,fps={eff_fps}");
     let start_str = format!("{start_secs:.3}");
     let frames_str = eff_frames.to_string();
 
@@ -350,7 +403,8 @@ pub fn load_video_via_ffmpeg(
     if !path.exists() {
         return Err(format!("No existe el archivo de entrada: {}", path.display()));
     }
-    let scale = format!("scale={width}:{height}:flags=lanczos,fps={fps}");
+    let (eff_fps, eff_fps_den) = resolve_effective_fps(path, fps);
+    let scale = format!("scale={width}:{height}:flags=lanczos,fps={eff_fps}");
     let start_str = format!("{start_secs:.3}");
     let frames_str = max_frames.to_string();
 
@@ -402,7 +456,7 @@ pub fn load_video_via_ffmpeg(
             path,
             24000,
             start_secs,
-            frames.len() as f64 / fps.max(1) as f64,
+            frames.len() as f64 / eff_fps.max(1) as f64,
         )
     } else {
         None
@@ -411,8 +465,8 @@ pub fn load_video_via_ffmpeg(
     Ok(StickerInput {
         width,
         height,
-        fps_num: fps,
-        fps_den: 1,
+        fps_num: eff_fps,
+        fps_den: eff_fps_den,
         frames,
         audio,
     })

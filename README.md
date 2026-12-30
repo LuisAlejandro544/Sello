@@ -11,11 +11,12 @@ Formato binario propio de **stickers animados con audio**, diseñado desde cero 
 - **Matemática propia en Rust (sin WebP ni códecs externos en el formato):**
   - Transformada reversible `YCoCg-R` + modo paleta exacta (`<= 256` colores RGBA).
   - Predictores espaciales adaptativos (`MED`, `Paeth`, `Left`, `Up`, `Average`, `None`).
-  - Bloques temporales `8×8` (`SKIP` + búsqueda en diamante entera `±8 px`) y atajo de fotograma idéntico (clave en 60 FPS).
+  - Bloques temporales `8×8` (`SKIP`, `CopyMv`, `DeltaMv` con Diamond Search `±8 px`, salida temprana, semilla vecina y etiquetas compactas de 2 bits + deltas MV) con **P-frames inteligentes** (`YCoCg-R`/`RGBA` + predicción espacial 2D) y atajo de fotograma idéntico.
+  - Detección automática de FPS de origen (`clamp_target_fps` + `ffprobe` / `MediaExtractor`) para no duplicar videos de `30 fps` a `60 fps`.
   - Cuantización de lazo cerrado para `near-lossless` (`|x - x̂| <= ε`, sin deriva).
-  - Entropía híbrida automática: `Raw`, `RLE0 + Golomb-Rice`, `LZ-Sello` (64 KiB) y `rANS` de 32 bits (`M = 4096`).
-  - Códec de audio estéreo/mono PCM16 propio: lifting `Mid/Side` exacto + predictor lineal entero (`0..=3`).
-- **Streaming de RAM mínima:** codifica y decodifica fotograma a fotograma manteniendo solo 1 frame de referencia en memoria.
+  - Entropía híbrida automática: `Raw`, `RLE0 + Golomb-Rice`, `LZ-Sello` (64 KiB, cadena hash corta + copia en bloque) y `rANS` de 32 bits (`M = 4096`, sin divisiones mediante recíproco entero).
+  - Códec de audio estéreo/mono PCM16 propio: lifting `Mid/Side` exacto + predictor lineal entero (`0..=3`), codificado bajo demanda en streaming.
+- **Streaming con doble buffer y RAM mínima:** reutiliza buffers internos (`prev_recon`, `recon_buf`, `pred_buf`, `payload_buf`) sin clonar fotogramas por iteración (`next_event_ref()`).
 - **Contenedor verificable:** cabecera fija de 48 bytes (`SELLO\0\x01\0`), chunks independientes e índice temporal `IDX1`, todo protegido con **IEEE CRC32**.
 - **Dependencias permisivas:** únicamente `clap` y `crc32fast` (`MIT OR Apache-2.0`). `ffmpeg` solo se usa como proceso externo opcional para leer/exportar videos y ejecutar comparativas.
 

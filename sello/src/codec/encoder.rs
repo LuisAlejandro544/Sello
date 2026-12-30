@@ -9,12 +9,14 @@
 //!     garantía matemática `|x - x̂| <= epsilon` por canal).
 //! - **P-frames (`Delta`):**
 //!   - Submodo `0`: fotograma idéntico al anterior (`1` byte de carga útil).
-//!   - Submodo `1`: bloques `8×8` (`Skip` / `CopyMv` / `DeltaMv` con Diamond Search `±8 px`)
-//!     + residuos cuantizados en lazo cerrado por canal.
-//!   - Si un P-frame resulta más grande que un I-frame (p. ej. cambio brusco de escena),
-//!     el codificador emite automáticamente un I-frame más pequeño.
-//! - **Audio:** chunks independientes de `2048` frames usando lifting `Mid/Side` + predictor
-//!   lineal entero (`0..=3`) + compresión híbrida.
+//!   - Submodo `1`: bloques `8×8` dispersos con residuos `RGBA` empaquetados (compatible v1).
+//!   - Submodo `2`: bloques `8×8` compactos (2 bits + delta MV) + residuo temporal en `YCoCg-R`
+//!     con predicción espacial adaptativa por fila (`epsilon == 0`, exacto bit a bit).
+//!   - Submodo `3`: bloques `8×8` compactos + residuo temporal `RGBA` directo con predicción
+//!     espacial de lazo cerrado (`epsilon > 0`, cota estricta `|x - x̂| <= epsilon`).
+//!   - Si un P-frame resulta significativamente más grande que un I-frame, emite I-frame.
+//! - **Audio:** chunks independientes de `2048` frames codificados bajo demanda en streaming
+//!   usando lifting `Mid/Side` + predictor lineal entero (`0..=3`) + compresión híbrida.
 
 use std::collections::HashMap;
 use std::io::{Cursor, Seek, SeekFrom, Write};
@@ -28,15 +30,35 @@ use crate::container::{
 };
 use crate::entropy::{compress_bytes, compress_i16_plane, compress_i32_audio};
 use crate::math::audio_lpc::{encode_audio_channel, stereo_to_mid_side};
-use crate::math::color::{clean_transparent_rgb, rgba_to_direct_planes, rgba_to_ycocg_planes};
+use crate::math::color::{
+    clean_transparent_rgb, rgb_to_ycocg_r, rgba_to_direct_planes, rgba_to_ycocg_planes,
+};
 use crate::math::motion::{
-    BLOCK_SIZE, BlockMode, build_motion_prediction, find_best_block_mode, serialize_block_modes,
+    BLOCK_SIZE, BlockMode, build_motion_prediction_into, find_best_block_mode_with_hint,
+    serialize_block_modes, serialize_block_modes_compact,
 };
 use crate::math::predict::{dequantize_residual, encode_plane_adaptive, quantize_residual};
 
 use super::{AudioTrack, EncodeOptions, StickerInput};
 
 const AUDIO_CHUNK_FRAMES: usize = 2048;
+
+/// Limita los FPS solicitados a la tasa real del video de origen para no duplicar fotogramas.
+///
+/// Usa aritmética 100 % entera. Si un video es de `30 fps` (o `29.97 fps`) y se piden `60 fps`,
+/// devuelve `(30, 1, true)` evitando duplicar el tamaño sin aportar fluidez real.
+pub fn clamp_target_fps(src_fps_num: u32, src_fps_den: u32, requested_fps: u32) -> (u32, u32, bool) {
+    let req = requested_fps.clamp(1, MAX_FPS);
+    if src_fps_num == 0 || src_fps_den == 0 {
+        return (req, 1, false);
+    }
+    if (src_fps_num as u64) <= (req as u64) * (src_fps_den as u64) {
+        let eff = ((src_fps_num as u64 + (src_fps_den as u64 / 2)) / src_fps_den as u64)
+            .clamp(1, MAX_FPS as u64) as u32;
+        return (eff, 1, eff < req);
+    }
+    (req, 1, false)
+}
 
 fn write_len_prefixed(dst: &mut Vec<u8>, data: &[u8]) {
     dst.extend_from_slice(&(data.len() as u32).to_le_bytes());
@@ -139,45 +161,22 @@ fn encode_keyframe(rgba: &[u8], width: usize, height: usize, epsilon: u8) -> (Ve
     (plane_payload, recon)
 }
 
-/// Codifica un P-frame (delta temporal con bloques `8×8` y Diamond Search entero).
-fn encode_delta_frame(
+/// Codifica el candidato disperso `submode 1` (compatible v1) cuando hay pocos bloques `DeltaMv`.
+fn encode_delta_sparse_legacy(
     cur: &[u8],
-    prev: &[u8],
+    pred: &[u8],
+    modes: &[BlockMode],
     width: usize,
     height: usize,
     epsilon: u8,
-) -> Result<(Vec<u8>, Vec<u8>), String> {
-    // Atajo rápido: si los bytes son idénticos, evita recorrer píxel por píxel (clave en 60 fps).
-    if cur == prev {
-        return Ok((vec![0u8], prev.to_vec()));
-    }
-    if epsilon > 0 {
-        let within_eps = cur
-            .iter()
-            .zip(prev.iter())
-            .all(|(&a, &b)| a.abs_diff(b) <= epsilon);
-        if within_eps {
-            return Ok((vec![0u8], prev.to_vec()));
-        }
-    }
-
+    recon_out: &mut Vec<u8>,
+) -> Vec<u8> {
     let blocks_x = width.div_ceil(BLOCK_SIZE);
     let blocks_y = height.div_ceil(BLOCK_SIZE);
-    let mut modes = Vec::with_capacity(blocks_x * blocks_y);
-
-    for by_idx in 0..blocks_y {
-        let by = by_idx * BLOCK_SIZE;
-        for bx_idx in 0..blocks_x {
-            let bx = bx_idx * BLOCK_SIZE;
-            modes.push(find_best_block_mode(cur, prev, width, height, bx, by, epsilon));
-        }
-    }
-
-    let pred = build_motion_prediction(prev, width, height, &modes)?;
-    let mut recon = pred.clone();
+    recon_out.clear();
+    recon_out.extend_from_slice(pred);
     let mut res_planes: [Vec<i16>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
 
-    // Almacena residuos únicamente para los bloques marcados como `DeltaMv`.
     for by_idx in 0..blocks_y {
         let by = by_idx * BLOCK_SIZE;
         let bh = BLOCK_SIZE.min(height - by);
@@ -196,7 +195,7 @@ fn encode_delta_frame(
                         let o = cur[idx + c] as i16;
                         let q = quantize_residual(o - p, epsilon);
                         let r = (p + dequantize_residual(q, epsilon)).clamp(0, 255);
-                        recon[idx + c] = r as u8;
+                        recon_out[idx + c] = r as u8;
                         res_planes[c].push(q);
                     }
                 }
@@ -204,18 +203,190 @@ fn encode_delta_frame(
         }
     }
 
-    let raw_modes = serialize_block_modes(&modes);
+    let raw_modes = serialize_block_modes(modes);
     let comp_modes = compress_bytes(&raw_modes);
 
     let mut payload = Vec::with_capacity(1 + 4 + comp_modes.len() + res_planes[0].len());
-    payload.push(1u8); // submodo 1 = Delta temporal 8x8 con MV
+    payload.push(1u8); // submodo 1 = Delta disperso v1
     write_len_prefixed(&mut payload, &comp_modes);
     for plane in &res_planes {
         let comp_res = compress_i16_plane(plane);
         write_len_prefixed(&mut payload, &comp_res);
     }
+    payload
+}
 
-    Ok((payload, recon))
+/// Codifica un P-frame inteligente reutilizando `pred_buf` y `recon_buf`.
+///
+/// Devuelve `(payload, recon_actualizado)`: si `recon_actualizado == false`, el fotograma
+/// resultó idéntico al anterior (`submode 0`) y `prev` sigue siendo válido sin copiar bytes.
+fn encode_delta_frame(
+    cur: &[u8],
+    prev: &[u8],
+    width: usize,
+    height: usize,
+    epsilon: u8,
+    pred_buf: &mut Vec<u8>,
+    recon_buf: &mut Vec<u8>,
+) -> Result<(Vec<u8>, bool), String> {
+    // Atajo rápido: si los bytes son idénticos, evita recorrer píxel por píxel (clave en 30/60 fps).
+    if cur == prev {
+        return Ok((vec![0u8], false));
+    }
+    if epsilon > 0 {
+        let within_eps = cur
+            .iter()
+            .zip(prev.iter())
+            .all(|(&a, &b)| a.abs_diff(b) <= epsilon);
+        if within_eps {
+            return Ok((vec![0u8], false));
+        }
+    }
+
+    let blocks_x = width.div_ceil(BLOCK_SIZE);
+    let blocks_y = height.div_ceil(BLOCK_SIZE);
+    let mut modes = Vec::with_capacity(blocks_x * blocks_y);
+    let mut delta_pixels = 0usize;
+
+    for by_idx in 0..blocks_y {
+        let by = by_idx * BLOCK_SIZE;
+        let bh = BLOCK_SIZE.min(height - by);
+        for bx_idx in 0..blocks_x {
+            let bx = bx_idx * BLOCK_SIZE;
+            let bw = BLOCK_SIZE.min(width - bx);
+            // Semilla de movimiento tomada del bloque izquierdo (o superior en borde izquierdo).
+            let hint = if bx_idx > 0 {
+                match modes[by_idx * blocks_x + bx_idx - 1] {
+                    BlockMode::CopyMv { dx, dy } | BlockMode::DeltaMv { dx, dy } => {
+                        (dx as i32, dy as i32)
+                    }
+                    BlockMode::Skip => (0, 0),
+                }
+            } else if by_idx > 0 {
+                match modes[(by_idx - 1) * blocks_x + bx_idx] {
+                    BlockMode::CopyMv { dx, dy } | BlockMode::DeltaMv { dx, dy } => {
+                        (dx as i32, dy as i32)
+                    }
+                    BlockMode::Skip => (0, 0),
+                }
+            } else {
+                (0, 0)
+            };
+
+            let mode =
+                find_best_block_mode_with_hint(cur, prev, width, height, bx, by, epsilon, hint);
+            if matches!(mode, BlockMode::DeltaMv { .. }) {
+                delta_pixels += bw * bh;
+            }
+            modes.push(mode);
+        }
+    }
+
+    build_motion_prediction_into(prev, width, height, &modes, pred_buf)?;
+
+    let raw_compact = serialize_block_modes_compact(&modes);
+    let comp_compact = compress_bytes(&raw_compact);
+
+    // Si todos los bloques son `Skip` o `CopyMv`, omitimos por completo los 4 planos residuales.
+    if delta_pixels == 0 {
+        let mut payload = Vec::with_capacity(2 + 4 + comp_compact.len());
+        payload.push(if epsilon == 0 { 2u8 } else { 3u8 });
+        payload.push(0u8); // has_res = 0
+        write_len_prefixed(&mut payload, &comp_compact);
+        recon_buf.clear();
+        recon_buf.extend_from_slice(pred_buf);
+        return Ok((payload, true));
+    }
+
+    let pixel_count = width * height;
+    let mut smart_payload = Vec::with_capacity(pixel_count);
+    smart_payload.push(if epsilon == 0 { 2u8 } else { 3u8 });
+    smart_payload.push(1u8); // has_res = 1
+    write_len_prefixed(&mut smart_payload, &comp_compact);
+
+    if epsilon == 0 {
+        // Submodo 2: residuo temporal en `YCoCg-R` + predicción espacial adaptativa por fila.
+        let mut dy_p = Vec::with_capacity(pixel_count);
+        let mut dco_p = Vec::with_capacity(pixel_count);
+        let mut dcg_p = Vec::with_capacity(pixel_count);
+        let mut da_p = Vec::with_capacity(pixel_count);
+
+        for i in 0..pixel_count {
+            let off = i * 4;
+            let (cy, cco, ccg) = rgb_to_ycocg_r(cur[off], cur[off + 1], cur[off + 2]);
+            let (py, pco, pcg) = rgb_to_ycocg_r(pred_buf[off], pred_buf[off + 1], pred_buf[off + 2]);
+            dy_p.push(cy - py);
+            dco_p.push(cco - pco);
+            dcg_p.push(ccg - pcg);
+            da_p.push(cur[off + 3] as i16 - pred_buf[off + 3] as i16);
+        }
+
+        let planes = [
+            (dy_p, -255i16, 255i16),
+            (dco_p, -510i16, 510i16),
+            (dcg_p, -510i16, 510i16),
+            (da_p, -255i16, 255i16),
+        ];
+
+        for (plane, min_v, max_v) in &planes {
+            let (filters, residuals, _) =
+                encode_plane_adaptive(plane, width, height, 0, *min_v, *max_v);
+            let comp_filters = compress_bytes(&filters);
+            let comp_res = compress_i16_plane(&residuals);
+            write_len_prefixed(&mut smart_payload, &comp_filters);
+            write_len_prefixed(&mut smart_payload, &comp_res);
+        }
+
+        recon_buf.clear();
+        recon_buf.extend_from_slice(cur);
+    } else {
+        // Submodo 3: residuo temporal `RGBA` directo + predicción espacial de lazo cerrado.
+        let mut d_planes: [Vec<i16>; 4] = [
+            Vec::with_capacity(pixel_count),
+            Vec::with_capacity(pixel_count),
+            Vec::with_capacity(pixel_count),
+            Vec::with_capacity(pixel_count),
+        ];
+        for i in 0..pixel_count {
+            let off = i * 4;
+            for c in 0..4 {
+                d_planes[c].push(cur[off + c] as i16 - pred_buf[off + c] as i16);
+            }
+        }
+
+        let mut rec_deltas: [Vec<i16>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        for c in 0..4 {
+            let (filters, residuals, rec_d) =
+                encode_plane_adaptive(&d_planes[c], width, height, epsilon, -255, 255);
+            let comp_filters = compress_bytes(&filters);
+            let comp_res = compress_i16_plane(&residuals);
+            write_len_prefixed(&mut smart_payload, &comp_filters);
+            write_len_prefixed(&mut smart_payload, &comp_res);
+            rec_deltas[c] = rec_d;
+        }
+
+        recon_buf.resize(pixel_count * 4, 0);
+        for i in 0..pixel_count {
+            let off = i * 4;
+            for c in 0..4 {
+                let p = pred_buf[off + c] as i16;
+                recon_buf[off + c] = (p + rec_deltas[c][i]).clamp(0, 255) as u8;
+            }
+        }
+    }
+
+    // Si pocos bloques cambiaron, prueba también el submodo disperso 1 y conserva el menor.
+    if delta_pixels <= pixel_count / 3 {
+        let mut sparse_recon = Vec::new();
+        let sparse_payload =
+            encode_delta_sparse_legacy(cur, pred_buf, &modes, width, height, epsilon, &mut sparse_recon);
+        if sparse_payload.len() < smart_payload.len() {
+            *recon_buf = sparse_recon;
+            return Ok((sparse_payload, true));
+        }
+    }
+
+    Ok((smart_payload, true))
 }
 
 /// Codifica un chunk de audio PCM16 usando Mid/Side (si estéreo) + predictor LPC entero.
@@ -262,11 +433,10 @@ pub struct StreamEncodeStats {
     pub audio_chunk_count: u32,
 }
 
-/// Codificador **streaming** de baja RAM para el formato `.sllo`.
+/// Codificador **streaming** de baja RAM con doble buffer para el formato `.sllo`.
 ///
-/// Mantiene en memoria únicamente **1 fotograma de referencia** (`prev_recon`)
-/// —~256 KB en `256×256`, ~1 MB en `512×512`, ~4 MB en `1024×1024`—
-/// escribiendo cada chunk directamente a disco (o cualquier `Write + Seek`).
+/// Reutiliza sus buffers internos (`prev_recon`, `pred_buf`, `recon_buf`) y codifica cada
+/// chunk de audio bajo demanda, evitando copias y asignaciones repetitivas por fotograma.
 pub struct StreamEncoder<W: Write + Seek> {
     writer: W,
     header: SelloHeader,
@@ -279,10 +449,14 @@ pub struct StreamEncoder<W: Write + Seek> {
     delta_frame_count: u32,
     audio_chunk_count: u32,
     index_entries: Vec<IndexEntry>,
-    prev_recon: Option<Vec<u8>>,
+    has_prev: bool,
+    prev_recon: Vec<u8>,
     work_frame: Vec<u8>,
-    audio_chunks: Vec<(u32, Vec<u8>)>,
-    next_audio_idx: usize,
+    pred_buf: Vec<u8>,
+    recon_buf: Vec<u8>,
+    chunk_buf: Vec<u8>,
+    audio: Option<AudioTrack>,
+    next_audio_frame: usize,
 }
 
 impl<W: Write + Seek> StreamEncoder<W> {
@@ -362,7 +536,6 @@ impl<W: Write + Seek> StreamEncoder<W> {
             .write_all(&[0u8; HEADER_SIZE])
             .map_err(|e| format!("Error escribiendo cabecera provisional: {e}"))?;
 
-        let audio_chunks = build_audio_chunks(audio.as_ref());
         let expected_len = width as usize * height as usize * 4;
 
         Ok(Self {
@@ -377,25 +550,69 @@ impl<W: Write + Seek> StreamEncoder<W> {
             delta_frame_count: 0,
             audio_chunk_count: 0,
             index_entries: Vec::new(),
-            prev_recon: None,
+            has_prev: false,
+            prev_recon: Vec::with_capacity(expected_len),
             work_frame: Vec::with_capacity(if options.clean_alpha { expected_len } else { 0 }),
-            audio_chunks,
-            next_audio_idx: 0,
+            pred_buf: Vec::with_capacity(expected_len),
+            recon_buf: Vec::with_capacity(expected_len),
+            chunk_buf: Vec::with_capacity(CHUNK_HEADER_SIZE + expected_len / 2),
+            audio,
+            next_audio_frame: 0,
         })
     }
 
     fn write_chunk_streaming(&mut self, chunk: &Chunk) -> Result<u64, String> {
         let offset = self.current_offset;
-        let mut buf = Vec::with_capacity(CHUNK_HEADER_SIZE + chunk.payload.len());
-        write_chunk(&mut buf, chunk);
+        self.chunk_buf.clear();
+        write_chunk(&mut self.chunk_buf, chunk);
         self.writer
-            .write_all(&buf)
+            .write_all(&self.chunk_buf)
             .map_err(|e| format!("Error escribiendo chunk al archivo: {e}"))?;
-        self.current_offset += buf.len() as u64;
+        self.current_offset += self.chunk_buf.len() as u64;
         Ok(offset)
     }
 
-    /// Codifica y escribe **un único fotograma `RGBA8`** liberando memoria inmediatamente.
+    /// Codifica y escribe en streaming los chunks de audio cuya marca temporal `<= max_ts_ms`.
+    fn flush_audio_until(&mut self, max_ts_ms: Option<u32>) -> Result<(), String> {
+        loop {
+            let next_chunk = {
+                let Some(track) = self.audio.as_ref() else {
+                    break;
+                };
+                let ch = track.channels as usize;
+                let total_frames = track.samples.len() / ch;
+                if self.next_audio_frame >= total_frames {
+                    break;
+                }
+                let ts_ms = ((self.next_audio_frame as u128) * 1000
+                    / (track.sample_rate as u128)) as u32;
+                if let Some(limit) = max_ts_ms
+                    && ts_ms > limit
+                {
+                    break;
+                }
+                let end_frame = (self.next_audio_frame + AUDIO_CHUNK_FRAMES).min(total_frames);
+                let slice = &track.samples[self.next_audio_frame * ch..end_frame * ch];
+                let payload = encode_audio_chunk(track.channels, slice);
+                self.next_audio_frame = end_frame;
+                Some((ts_ms, payload))
+            };
+
+            let Some((a_ts, a_payload)) = next_chunk else {
+                break;
+            };
+            self.write_chunk_streaming(&Chunk {
+                chunk_type: ChunkType::Audio,
+                flags: 0,
+                timestamp_ms: a_ts,
+                payload: a_payload,
+            })?;
+            self.audio_chunk_count += 1;
+        }
+        Ok(())
+    }
+
+    /// Codifica y escribe **un único fotograma `RGBA8`** reutilizando buffers internos.
     pub fn push_frame(&mut self, raw_frame: &[u8]) -> Result<u64, String> {
         let width = self.header.width as usize;
         let height = self.header.height as usize;
@@ -423,20 +640,8 @@ impl<W: Write + Seek> StreamEncoder<W> {
         let ts_ms = ((self.frame_idx as u128) * (self.header.fps_den as u128) * 1000
             / (self.header.fps_num as u128)) as u32;
 
-        // Intercala los chunks de audio cuyo timestamp ya corresponde a este fotograma.
-        while self.next_audio_idx < self.audio_chunks.len()
-            && self.audio_chunks[self.next_audio_idx].0 <= ts_ms
-        {
-            let (a_ts, a_payload) = self.audio_chunks[self.next_audio_idx].clone();
-            self.write_chunk_streaming(&Chunk {
-                chunk_type: ChunkType::Audio,
-                flags: 0,
-                timestamp_ms: a_ts,
-                payload: a_payload,
-            })?;
-            self.audio_chunk_count += 1;
-            self.next_audio_idx += 1;
-        }
+        // Intercala los chunks de audio bajo demanda conforme avanza el video.
+        self.flush_audio_until(Some(ts_ms))?;
 
         let frame_slice: &[u8] = if self.clean_alpha {
             self.work_frame.clear();
@@ -449,22 +654,32 @@ impl<W: Write + Seek> StreamEncoder<W> {
 
         let force_key =
             self.frame_idx == 0 || self.frame_idx.is_multiple_of(self.gop_size as u32);
-        let (chunk_type, payload, recon) = if force_key || self.prev_recon.is_none() {
+        let (chunk_type, payload, updated_recon) = if force_key || !self.has_prev {
             let (p, r) = encode_keyframe(frame_slice, width, height, self.epsilon);
-            (ChunkType::Keyframe, p, r)
+            self.recon_buf = r;
+            (ChunkType::Keyframe, p, true)
         } else {
-            let prev = self.prev_recon.as_ref().unwrap();
-            let (dp, dr) = encode_delta_frame(frame_slice, prev, width, height, self.epsilon)?;
-            let i_fallback_thresh = width * height / 2;
-            if dp.len() > i_fallback_thresh {
+            let (dp, updated) = encode_delta_frame(
+                frame_slice,
+                &self.prev_recon,
+                width,
+                height,
+                self.epsilon,
+                &mut self.pred_buf,
+                &mut self.recon_buf,
+            )?;
+            // Solo prueba fallback a keyframe en cambios muy grandes y exige ahorro real (>= 1 KiB).
+            let i_fallback_thresh = width * height;
+            if updated && dp.len() > i_fallback_thresh {
                 let (kp, kr) = encode_keyframe(frame_slice, width, height, self.epsilon);
-                if kp.len() < dp.len() {
-                    (ChunkType::Keyframe, kp, kr)
+                if kp.len() + 1024 < dp.len() {
+                    self.recon_buf = kr;
+                    (ChunkType::Keyframe, kp, true)
                 } else {
-                    (ChunkType::Delta, dp, dr)
+                    (ChunkType::Delta, dp, true)
                 }
             } else {
-                (ChunkType::Delta, dp, dr)
+                (ChunkType::Delta, dp, updated)
             }
         };
 
@@ -487,7 +702,12 @@ impl<W: Write + Seek> StreamEncoder<W> {
             timestamp_ms: ts_ms,
             is_keyframe: chunk_type == ChunkType::Keyframe,
         });
-        self.prev_recon = Some(recon);
+
+        // Doble buffer: intercambia punteros en O(1) sin copiar el fotograma reconstruido.
+        if updated_recon {
+            std::mem::swap(&mut self.prev_recon, &mut self.recon_buf);
+            self.has_prev = true;
+        }
         self.frame_idx = next_count;
         Ok(self.current_offset)
     }
@@ -498,17 +718,7 @@ impl<W: Write + Seek> StreamEncoder<W> {
             return Err("No se recibió ningún fotograma para codificar".into());
         }
 
-        while self.next_audio_idx < self.audio_chunks.len() {
-            let (a_ts, a_payload) = self.audio_chunks[self.next_audio_idx].clone();
-            self.write_chunk_streaming(&Chunk {
-                chunk_type: ChunkType::Audio,
-                flags: 0,
-                timestamp_ms: a_ts,
-                payload: a_payload,
-            })?;
-            self.audio_chunk_count += 1;
-            self.next_audio_idx += 1;
-        }
+        self.flush_audio_until(None)?;
 
         let index_offset = self.current_offset;
         let index_bytes = serialize_index(&self.index_entries);
@@ -564,23 +774,49 @@ pub fn encode_sticker(input: &StickerInput, options: &EncodeOptions) -> Result<V
     Ok(cursor.into_inner())
 }
 
-fn build_audio_chunks(audio: Option<&AudioTrack>) -> Vec<(u32, Vec<u8>)> {
-    let Some(track) = audio else {
-        return Vec::new();
-    };
-    let ch = track.channels as usize;
-    let chunk_samples = AUDIO_CHUNK_FRAMES * ch;
-    let mut chunks = Vec::new();
-    let mut offset = 0usize;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::decode_sticker;
+    use crate::synthetic::{SyntheticScene, generate_synthetic_sticker};
 
-    while offset < track.samples.len() {
-        let end = (offset + chunk_samples).min(track.samples.len());
-        let frame_pos = offset / ch;
-        let ts_ms = ((frame_pos as u128) * 1000 / (track.sample_rate as u128)) as u32;
-        let payload = encode_audio_chunk(track.channels, &track.samples[offset..end]);
-        chunks.push((ts_ms, payload));
-        offset = end;
+    #[test]
+    fn clamp_target_fps_evita_duplicar_30_a_60() {
+        assert_eq!(clamp_target_fps(30, 1, 60), (30, 1, true));
+        assert_eq!(clamp_target_fps(2997, 100, 60), (30, 1, true));
+        assert_eq!(clamp_target_fps(24000, 1001, 60), (24, 1, true));
+        assert_eq!(clamp_target_fps(30000, 1001, 30), (30, 1, false));
+        assert_eq!(clamp_target_fps(60, 1, 30), (30, 1, false));
+        assert_eq!(clamp_target_fps(0, 0, 30), (30, 1, false));
     }
 
-    chunks
+    #[test]
+    fn pframes_inteligentes_lossless_y_near_lossless_exactos() {
+        let input = generate_synthetic_sticker(SyntheticScene::Video, 64, 64, 8, 30, true);
+        let opts_lossless = EncodeOptions {
+            epsilon: 0,
+            gop_size: 30,
+            clean_alpha: false,
+            loop_playback: true,
+        };
+        let enc_ll = encode_sticker(&input, &opts_lossless).unwrap();
+        let dec_ll = decode_sticker(&enc_ll).unwrap();
+        assert_eq!(dec_ll.frames, input.frames);
+        assert_eq!(dec_ll.audio.unwrap().samples, input.audio.as_ref().unwrap().samples);
+
+        let eps = 2u8;
+        let opts_nl = EncodeOptions {
+            epsilon: eps,
+            gop_size: 30,
+            clean_alpha: false,
+            loop_playback: true,
+        };
+        let enc_nl = encode_sticker(&input, &opts_nl).unwrap();
+        let dec_nl = decode_sticker(&enc_nl).unwrap();
+        for (orig, rec) in input.frames.iter().zip(dec_nl.frames.iter()) {
+            for (&a, &b) in orig.iter().zip(rec.iter()) {
+                assert!(a.abs_diff(b) <= eps, "Error superó epsilon={eps}: {a} vs {b}");
+            }
+        }
+    }
 }

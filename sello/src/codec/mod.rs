@@ -6,9 +6,10 @@ pub mod encoder;
 pub mod quality;
 
 pub use decoder::{
-    StreamEvent, StreamingDecoder, decode_sticker, decode_sticker_streaming, inspect_sticker,
+    BorrowedStreamEvent, StreamEvent, StreamingDecoder, decode_sticker, decode_sticker_streaming,
+    inspect_sticker,
 };
-pub use encoder::{StreamEncoder, encode_sticker};
+pub use encoder::{StreamEncoder, clamp_target_fps, encode_sticker};
 pub use quality::{QualityReport, compare_audio_pcm16, compare_frames_rgba};
 
 use crate::container::header::SelloHeader;

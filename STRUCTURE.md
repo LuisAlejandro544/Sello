@@ -35,7 +35,7 @@
 │   └── src/
 │       ├── lib.rs                # Biblioteca pública del núcleo puro para JNI/Android
 │       ├── main.rs               # Punto de entrada CLI y pruebas de integración (lossless, streaming, near-lossless, visor)
-│       ├── cli.rs                # Subcomandos (encode, decode, info, view, bench, doctor, menu) y puente externo opcional con ffmpeg
+│       ├── cli.rs                # Subcomandos (encode, decode, info, view, bench, doctor, menu), probe_video_fps (ffprobe) y puente externo con ffmpeg
 │       ├── menu.rs               # Asistente interactivo de consola para elegir videos de galería en Termux y convertirlos
 │       ├── doctor.rs             # Diagnóstico de OS, arquitectura 32/64 bits, núcleos, RAM, almacenamiento Termux y códecs FFmpeg
 │       ├── progress.rs           # Barra de progreso en vivo (%, frames, FPS, ETA y tamaño acumulado) por stderr
@@ -49,18 +49,18 @@
 │       │   ├── mod.rs            # Exportación de primitivas matemáticas
 │       │   ├── color.rs          # Transformada reversible YCoCg-R, planos RGBA directos y limpieza de RGB con alpha=0
 │       │   ├── predict.rs        # Predictores espaciales (None, Left, Up, Avg, Paeth, MED) y cuantización de lazo cerrado (ε)
-│       │   ├── motion.rs         # Bloques 8x8: detección SKIP y Diamond Search entero (±8 px)
+│       │   ├── motion.rs         # Bloques 8x8: SKIP, Diamond Search (±8 px) con salida temprana, semilla vecina y empaquetado compacto 2 bits + delta MV
 │       │   └── audio_lpc.rs      # Lifting Mid/Side exacto y predictor lineal entero adaptativo (órdenes 0..=3)
 │       ├── entropy/              # Codificadores entrópicos propios sin librerías de compresión externas
 │       │   ├── mod.rs            # ZigZag (i16/i32) y selector automático (Raw, rANS, LZ-Sello, LZ+rANS, RLE0+Rice)
 │       │   ├── bits.rs           # Escritor y lector de bits LSB-first
 │       │   ├── rice.rs           # RLE para ceros + Golomb-Rice adaptativo con escape acotado
-│       │   ├── lz.rs             # LZ-Sello: compresor LZ77 compacto con ventana de 64 KiB
-│       │   └── rans.rs           # rANS real de 32 bits (M = 4096) con tabla L1 de 4 KiB
+│       │   ├── lz.rs             # LZ-Sello: ventana 64 KiB, cadena hash corta (4 intentos) y copia en bloque extend_from_within
+│       │   └── rans.rs           # rANS real de 32 bits (M = 4096) sin divisiones (recíproco entero) y tabla L1 de 4 KiB
 │       ├── codec/                # API pública del códec de stickers animados con audio
-│       │   ├── mod.rs            # Tipos AudioTrack, StickerInput, EncodeOptions, DecodedSticker y StickerInfo
-│       │   ├── encoder.rs        # StreamEncoder<W: Write + Seek> (RAM mínima: 1 frame) y encode_sticker
-│       │   ├── decoder.rs        # decode_sticker, decode_sticker_streaming (1 frame en RAM) e inspect_sticker
+│       │   ├── mod.rs            # Tipos AudioTrack, StickerInput, EncodeOptions, DecodedSticker, StickerInfo y exportaciones
+│       │   ├── encoder.rs        # StreamEncoder con doble buffer, audio bajo demanda, P-frames inteligentes (submodos 2/3) y clamp_target_fps
+│       │   ├── decoder.rs        # decode_sticker, decode_sticker_streaming y StreamingDecoder con doble buffer (next_event_ref sin clone)
 │       │   └── quality.rs        # Métricas exactas PSNR, MAE, MaxError y verificación bit a bit video/audio
 │       └── bench/                # Benchmarking y escenas reproducibles
 │           ├── mod.rs            # Runner comparativo: Sello vs WebP lossless lvl 6, APNG, GIF, WebM VP9 y H.264 RGB

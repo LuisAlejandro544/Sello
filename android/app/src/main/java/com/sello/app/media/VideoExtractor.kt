@@ -7,6 +7,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import java.nio.ByteBuffer
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -18,6 +19,7 @@ data class SelectedVideoInfo(
     val width: Int,
     val height: Int,
     val durationMs: Long,
+    val frameRate: Int,
     val hasAudio: Boolean,
     val sampleRate: Int,
     val channels: Int,
@@ -53,13 +55,16 @@ object VideoExtractor {
             var hasAudio = false
             var sampleRate = 0
             var channels = 0
+            var detectedFps = 0
             val extractor = MediaExtractor()
             try {
                 extractor.setDataSource(context, uri, null)
                 for (i in 0 until extractor.trackCount) {
                     val fmt = extractor.getTrackFormat(i)
                     val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
-                    if (mime.startsWith("audio/")) {
+                    if (mime.startsWith("video/") && detectedFps <= 0) {
+                        detectedFps = readFrameRate(fmt)
+                    } else if (mime.startsWith("audio/") && !hasAudio) {
                         hasAudio = true
                         sampleRate = if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -67,15 +72,22 @@ object VideoExtractor {
                         channels = if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
                         } else 0
-                        break
                     }
                 }
             } finally {
                 extractor.release()
             }
 
+            if (detectedFps <= 0 && dur > 0L && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val frameCount = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                    ?.toLongOrNull() ?: 0L
+                if (frameCount > 1L) {
+                    detectedFps = ((frameCount * 1000.0) / dur.toDouble()).roundToInt().coerceIn(1, 60)
+                }
+            }
+
             if (rw <= 0 || rh <= 0) null
-            else SelectedVideoInfo(uri, displayName, rw, rh, dur, hasAudio, sampleRate, channels)
+            else SelectedVideoInfo(uri, displayName, rw, rh, dur, detectedFps, hasAudio, sampleRate, channels)
         } catch (_: Throwable) {
             null
         } finally {
@@ -84,6 +96,26 @@ object VideoExtractor {
             } catch (_: Throwable) {
             }
         }
+    }
+
+    /** Lee `KEY_FRAME_RATE` tolerando implementaciones que lo guardan como `Int` o `Float`. */
+    private fun readFrameRate(fmt: MediaFormat): Int {
+        if (!fmt.containsKey(MediaFormat.KEY_FRAME_RATE)) return 0
+        return try {
+            fmt.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(0, 60)
+        } catch (_: Throwable) {
+            try {
+                fmt.getFloat(MediaFormat.KEY_FRAME_RATE).roundToInt().coerceIn(0, 60)
+            } catch (_: Throwable) {
+                0
+            }
+        }
+    }
+
+    /** Evita duplicar fotogramas cuando el usuario pide más FPS que los reales del origen. */
+    fun clampTargetFps(sourceFps: Int, requestedFps: Int): Int {
+        val req = requestedFps.coerceIn(1, 60)
+        return if (sourceFps in 1..60 && req > sourceFps) sourceFps else req
     }
 
     /**

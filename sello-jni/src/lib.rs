@@ -20,8 +20,8 @@ use jni::objects::{JByteArray, JDoubleArray, JIntArray, JObject, JShortArray, JS
 use jni::sys::{jboolean, jint, jlong, jstring};
 
 use sello::codec::{
-    AudioTrack, EncodeOptions, StickerInput, StreamEncoder, StreamEvent, StreamingDecoder,
-    compare_frames_rgba, decode_sticker, encode_sticker, inspect_sticker,
+    AudioTrack, BorrowedStreamEvent, EncodeOptions, StickerInput, StreamEncoder, StreamEvent,
+    StreamingDecoder, compare_frames_rgba, decode_sticker, encode_sticker, inspect_sticker,
 };
 use sello::container::{FLAG_CLEAN_ALPHA, FLAG_HAS_AUDIO, FLAG_LOOP, FLAG_NEAR_LOSSLESS};
 use sello::synthetic::{SyntheticScene, generate_synthetic_sticker};
@@ -353,8 +353,8 @@ pub extern "system" fn Java_com_sello_app_nativebridge_SelloNative_nativeNextEve
                 return Ok(-1);
             }
             let session = unsafe { &mut *(handle as *mut PlayerSession) };
-            match session.decoder.next_event() {
-                Ok(Some(StreamEvent::Frame {
+            match session.decoder.next_event_ref() {
+                Ok(Some(BorrowedStreamEvent::Frame {
                     frame_index,
                     timestamp_ms,
                     is_keyframe,
@@ -364,7 +364,7 @@ pub extern "system" fn Java_com_sello_app_nativebridge_SelloNative_nativeNextEve
                     if rgba.len() > cap {
                         return Ok(-1);
                     }
-                    write_bytes_to_java(env, &rgba_out, &rgba)?;
+                    write_bytes_to_java(env, &rgba_out, rgba)?;
                     meta_out.set_region(
                         env,
                         0,
@@ -377,7 +377,7 @@ pub extern "system" fn Java_com_sello_app_nativebridge_SelloNative_nativeNextEve
                     )?;
                     Ok(1)
                 }
-                Ok(Some(StreamEvent::Audio {
+                Ok(Some(BorrowedStreamEvent::Audio {
                     timestamp_ms,
                     samples,
                 })) => {

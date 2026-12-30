@@ -13,9 +13,12 @@ use crate::container::index::{IndexEntry, deserialize_index};
 use crate::container::io::{CHUNK_HEADER_SIZE, ChunkType, read_chunk};
 use crate::entropy::{decompress_bytes, decompress_i16_plane, decompress_i32_audio};
 use crate::math::audio_lpc::{decode_audio_channel, mid_side_to_stereo};
-use crate::math::color::{direct_planes_to_rgba, ycocg_planes_to_rgba};
+use crate::math::color::{
+    direct_planes_to_rgba, rgb_to_ycocg_r, ycocg_planes_to_rgba, ycocg_r_to_rgb,
+};
 use crate::math::motion::{
-    BLOCK_SIZE, BlockMode, build_motion_prediction, deserialize_block_modes,
+    BLOCK_SIZE, BlockMode, build_motion_prediction_into, deserialize_block_modes,
+    deserialize_block_modes_compact,
 };
 use crate::math::predict::{decode_plane_adaptive, dequantize_residual};
 use crc32fast::Hasher;
@@ -113,25 +116,33 @@ fn decode_keyframe(payload: &[u8], width: usize, height: usize, epsilon: u8) -> 
     }
 }
 
-fn decode_delta_frame(
+/// Decodifica un P-frame (submodos `0..=3`) reutilizando el buffer de salida `out`.
+///
+/// Devuelve `Ok(true)` si `out` contiene el nuevo fotograma reconstruido, o `Ok(false)`
+/// si el chunk es idéntico al anterior (`submode 0`) y `prev` sigue siendo válido sin copiar.
+fn decode_delta_frame_into(
     payload: &[u8],
     prev: &[u8],
     width: usize,
     height: usize,
     epsilon: u8,
-) -> Result<Vec<u8>, String> {
+    out: &mut Vec<u8>,
+) -> Result<bool, String> {
     if payload.is_empty() {
         return Err("Payload de delta frame vacío".into());
     }
     let submode = payload[0];
+    let pixel_count = width * height;
+    let blocks_x = width.div_ceil(BLOCK_SIZE);
+    let blocks_y = height.div_ceil(BLOCK_SIZE);
+    let block_count = blocks_x * blocks_y;
+
     match submode {
-        0 => Ok(prev.to_vec()),
+        // Submodo 0: idéntico al fotograma anterior.
+        0 => Ok(false),
+        // Submodo 1: Delta disperso v1 (compatible hacia atrás).
         1 => {
             let mut pos = 1usize;
-            let blocks_x = width.div_ceil(BLOCK_SIZE);
-            let blocks_y = height.div_ceil(BLOCK_SIZE);
-            let block_count = blocks_x * blocks_y;
-
             let comp_modes = read_len_prefixed(payload, &mut pos)?;
             let raw_modes = decompress_bytes(comp_modes)?;
             let (modes, _) = deserialize_block_modes(&raw_modes, block_count)?;
@@ -156,7 +167,7 @@ fn decode_delta_frame(
                 *plane = decompress_i16_plane(comp_res, delta_pixels)?;
             }
 
-            let mut frame = build_motion_prediction(prev, width, height, &modes)?;
+            build_motion_prediction_into(prev, width, height, &modes, out)?;
             let mut r_idx = 0usize;
             for by_idx in 0..blocks_y {
                 let by = by_idx * BLOCK_SIZE;
@@ -171,9 +182,9 @@ fn decode_delta_frame(
                         for x in 0..bw {
                             let p_off = ((by + y) * width + (bx + x)) * 4;
                             for c in 0..4 {
-                                let p = frame[p_off + c] as i16;
+                                let p = out[p_off + c] as i16;
                                 let d = dequantize_residual(res_planes[c][r_idx], epsilon);
-                                frame[p_off + c] = (p + d).clamp(0, 255) as u8;
+                                out[p_off + c] = (p + d).clamp(0, 255) as u8;
                             }
                             r_idx += 1;
                         }
@@ -181,9 +192,113 @@ fn decode_delta_frame(
                 }
             }
 
-            Ok(frame)
+            Ok(true)
+        }
+        // Submodo 2: Delta inteligente YCoCg-R + predicción espacial adaptativa (exacto bit a bit).
+        2 => {
+            if payload.len() < 2 {
+                return Err("Bandera de residuos truncada en delta frame submodo 2".into());
+            }
+            let has_res = payload[1];
+            if has_res > 1 {
+                return Err(format!("Bandera has_res inválida en submodo 2: {has_res}"));
+            }
+            let mut pos = 2usize;
+            let comp_modes = read_len_prefixed(payload, &mut pos)?;
+            let raw_modes = decompress_bytes(comp_modes)?;
+            let modes = deserialize_block_modes_compact(&raw_modes, block_count)?;
+
+            build_motion_prediction_into(prev, width, height, &modes, out)?;
+            if has_res == 0 {
+                return Ok(true);
+            }
+
+            let bounds = [
+                (-255i16, 255i16),
+                (-510i16, 510i16),
+                (-510i16, 510i16),
+                (-255i16, 255i16),
+            ];
+            let mut decoded_planes = Vec::with_capacity(4);
+            for &(min_v, max_v) in &bounds {
+                let comp_filters = read_len_prefixed(payload, &mut pos)?;
+                let comp_res = read_len_prefixed(payload, &mut pos)?;
+                let filters = decompress_bytes(comp_filters)?;
+                let residuals = decompress_i16_plane(comp_res, pixel_count)?;
+                let plane =
+                    decode_plane_adaptive(&filters, &residuals, width, height, 0, min_v, max_v)?;
+                decoded_planes.push(plane);
+            }
+
+            let dy_p = &decoded_planes[0];
+            let dco_p = &decoded_planes[1];
+            let dcg_p = &decoded_planes[2];
+            let da_p = &decoded_planes[3];
+            for i in 0..pixel_count {
+                let off = i * 4;
+                let (py, pco, pcg) = rgb_to_ycocg_r(out[off], out[off + 1], out[off + 2]);
+                let (r, g, b) = ycocg_r_to_rgb(py + dy_p[i], pco + dco_p[i], pcg + dcg_p[i]);
+                out[off] = r;
+                out[off + 1] = g;
+                out[off + 2] = b;
+                out[off + 3] = (out[off + 3] as i16 + da_p[i]).clamp(0, 255) as u8;
+            }
+            Ok(true)
+        }
+        // Submodo 3: Delta inteligente RGBA directo + predicción espacial de lazo cerrado.
+        3 => {
+            if payload.len() < 2 {
+                return Err("Bandera de residuos truncada en delta frame submodo 3".into());
+            }
+            let has_res = payload[1];
+            if has_res > 1 {
+                return Err(format!("Bandera has_res inválida en submodo 3: {has_res}"));
+            }
+            let mut pos = 2usize;
+            let comp_modes = read_len_prefixed(payload, &mut pos)?;
+            let raw_modes = decompress_bytes(comp_modes)?;
+            let modes = deserialize_block_modes_compact(&raw_modes, block_count)?;
+
+            build_motion_prediction_into(prev, width, height, &modes, out)?;
+            if has_res == 0 {
+                return Ok(true);
+            }
+
+            let mut decoded_planes: [Vec<i16>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+            for plane in &mut decoded_planes {
+                let comp_filters = read_len_prefixed(payload, &mut pos)?;
+                let comp_res = read_len_prefixed(payload, &mut pos)?;
+                let filters = decompress_bytes(comp_filters)?;
+                let residuals = decompress_i16_plane(comp_res, pixel_count)?;
+                *plane =
+                    decode_plane_adaptive(&filters, &residuals, width, height, epsilon, -255, 255)?;
+            }
+
+            for i in 0..pixel_count {
+                let off = i * 4;
+                for c in 0..4 {
+                    out[off + c] = (out[off + c] as i16 + decoded_planes[c][i]).clamp(0, 255) as u8;
+                }
+            }
+            Ok(true)
         }
         _ => Err(format!("Submodo de delta frame desconocido: {submode}")),
+    }
+}
+
+fn decode_delta_frame(
+    payload: &[u8],
+    prev: &[u8],
+    width: usize,
+    height: usize,
+    epsilon: u8,
+) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let updated = decode_delta_frame_into(payload, prev, width, height, epsilon, &mut out)?;
+    if updated {
+        Ok(out)
+    } else {
+        Ok(prev.to_vec())
     }
 }
 
@@ -368,7 +483,10 @@ where
     let index_offset = header.index_offset;
     let mut pos = HEADER_SIZE as u64;
     let mut frame_idx = 0u32;
-    let mut prev_frame: Option<Vec<u8>> = None;
+    let mut has_prev = false;
+    let mut prev_frame = Vec::with_capacity(width * height * 4);
+    let mut cur_frame = Vec::with_capacity(width * height * 4);
+    let mut payload_buf = Vec::new();
     let mut ch_hdr = [0u8; CHUNK_HEADER_SIZE];
 
     while pos < index_offset {
@@ -380,13 +498,13 @@ where
             u32::from_le_bytes([ch_hdr[6], ch_hdr[7], ch_hdr[8], ch_hdr[9]]) as usize;
         let stored_crc = u32::from_le_bytes([ch_hdr[10], ch_hdr[11], ch_hdr[12], ch_hdr[13]]);
 
-        let mut payload = vec![0u8; payload_len];
+        payload_buf.resize(payload_len, 0);
         reader
-            .read_exact(&mut payload)
+            .read_exact(&mut payload_buf)
             .map_err(|e| format!("Payload de chunk truncado: {e}"))?;
 
         let mut hasher = Hasher::new();
-        hasher.update(&payload);
+        hasher.update(&payload_buf);
         if hasher.finalize() != stored_crc {
             return Err(format!("CRC32 inválido en offset {pos}"));
         }
@@ -395,21 +513,31 @@ where
 
         match chunk_type {
             ChunkType::Keyframe => {
-                let frame = decode_keyframe(&payload, width, height, header.epsilon)?;
-                let keep_going = on_frame(frame_idx, &frame, &header, true)?;
-                prev_frame = Some(frame);
+                cur_frame = decode_keyframe(&payload_buf, width, height, header.epsilon)?;
+                std::mem::swap(&mut prev_frame, &mut cur_frame);
+                has_prev = true;
+                let keep_going = on_frame(frame_idx, &prev_frame, &header, true)?;
                 frame_idx += 1;
                 if !keep_going {
                     return Ok(header);
                 }
             }
             ChunkType::Delta => {
-                let prev = prev_frame
-                    .as_ref()
-                    .ok_or_else(|| "Delta frame encontrado antes de un keyframe".to_string())?;
-                let frame = decode_delta_frame(&payload, prev, width, height, header.epsilon)?;
-                let keep_going = on_frame(frame_idx, &frame, &header, false)?;
-                prev_frame = Some(frame);
+                if !has_prev {
+                    return Err("Delta frame encontrado antes de un keyframe".to_string());
+                }
+                let updated = decode_delta_frame_into(
+                    &payload_buf,
+                    &prev_frame,
+                    width,
+                    height,
+                    header.epsilon,
+                    &mut cur_frame,
+                )?;
+                if updated {
+                    std::mem::swap(&mut prev_frame, &mut cur_frame);
+                }
+                let keep_going = on_frame(frame_idx, &prev_frame, &header, false)?;
                 frame_idx += 1;
                 if !keep_going {
                     return Ok(header);
@@ -424,7 +552,7 @@ where
     Ok(header)
 }
 
-/// Evento emitido por [`StreamingDecoder`] durante la reproducción en tiempo real.
+/// Evento propietario emitido por [`StreamingDecoder::next_event`].
 #[derive(Debug, Clone)]
 pub enum StreamEvent {
     /// Fotograma de video `RGBA8` decodificado en streaming.
@@ -441,19 +569,37 @@ pub enum StreamEvent {
     },
 }
 
-/// Decodificador en streaming orientado a reproductores nativos (Android/JNI).
+/// Evento prestado sin copias emitido por [`StreamingDecoder::next_event_ref`].
+#[derive(Debug, Clone, Copy)]
+pub enum BorrowedStreamEvent<'a> {
+    Frame {
+        frame_index: u32,
+        timestamp_ms: u32,
+        is_keyframe: bool,
+        rgba: &'a [u8],
+    },
+    Audio {
+        timestamp_ms: u32,
+        samples: &'a [i16],
+    },
+}
+
+/// Decodificador en streaming con doble buffer para CLI, Android/JNI y futuros destinos.
 ///
-/// Mantiene únicamente **1 fotograma de referencia** en RAM, verifica CRC32 en
-/// cada chunk, decodifica tanto video como audio sincronizado y soporta saltos
-/// aleatorios instantáneos apoyados en la tabla de índice `IDX1`.
+/// Reutiliza `prev_frame`, `cur_frame`, `payload_buf` y `audio_buf` sin clonar el fotograma
+/// completo en cada paso, verifica CRC32 en cada chunk y soporta saltos instantáneos `IDX1`.
 pub struct StreamingDecoder {
     reader: BufReader<File>,
     header: SelloHeader,
     index: Vec<IndexEntry>,
     pos: u64,
     frame_idx: u32,
-    prev_frame: Option<Vec<u8>>,
-    buffered_event: Option<StreamEvent>,
+    has_prev: bool,
+    prev_frame: Vec<u8>,
+    cur_frame: Vec<u8>,
+    payload_buf: Vec<u8>,
+    audio_buf: Vec<i16>,
+    buffered_frame_meta: Option<(u32, u32, bool)>,
 }
 
 impl StreamingDecoder {
@@ -487,14 +633,19 @@ impl StreamingDecoder {
         file.seek(SeekFrom::Start(HEADER_SIZE as u64))
             .map_err(|e| format!("Error posicionando cursor inicial: {e}"))?;
 
+        let frame_bytes = header.width as usize * header.height as usize * 4;
         Ok(Self {
             reader: BufReader::new(file),
             header,
             index,
             pos: HEADER_SIZE as u64,
             frame_idx: 0,
-            prev_frame: None,
-            buffered_event: None,
+            has_prev: false,
+            prev_frame: Vec::with_capacity(frame_bytes),
+            cur_frame: Vec::with_capacity(frame_bytes),
+            payload_buf: Vec::with_capacity(frame_bytes / 2),
+            audio_buf: Vec::new(),
+            buffered_frame_meta: None,
         })
     }
 
@@ -515,8 +666,8 @@ impl StreamingDecoder {
             .map_err(|e| format!("Error reiniciando reproductor: {e}"))?;
         self.pos = HEADER_SIZE as u64;
         self.frame_idx = 0;
-        self.prev_frame = None;
-        self.buffered_event = None;
+        self.has_prev = false;
+        self.buffered_frame_meta = None;
         Ok(())
     }
 
@@ -547,34 +698,79 @@ impl StreamingDecoder {
             .map_err(|e| format!("Error saltando a keyframe {}: {e}", kf.frame_index))?;
         self.pos = kf.chunk_offset;
         self.frame_idx = kf.frame_index;
-        self.prev_frame = None;
-        self.buffered_event = None;
+        self.has_prev = false;
+        self.buffered_frame_meta = None;
 
         // Decodifica en silencio desde el keyframe hasta alcanzar exactamente `clamped`.
         loop {
             match self.read_raw_next_event(false)? {
-                Some(ev @ StreamEvent::Frame { frame_index, .. }) => {
+                Some((frame_index, timestamp_ms, is_keyframe, true)) => {
                     if frame_index >= clamped {
-                        self.buffered_event = Some(ev);
+                        self.buffered_frame_meta = Some((frame_index, timestamp_ms, is_keyframe));
                         break;
                     }
                 }
-                Some(StreamEvent::Audio { .. }) => continue,
+                Some((_, _, _, false)) => continue,
                 None => break,
             }
         }
         Ok(())
     }
 
-    /// Devuelve el siguiente evento (`Frame` o `Audio`), o `Ok(None)` al llegar a `IDX1`.
-    pub fn next_event(&mut self) -> Result<Option<StreamEvent>, String> {
-        if let Some(ev) = self.buffered_event.take() {
-            return Ok(Some(ev));
+    /// Devuelve el siguiente evento (`Frame` o `Audio`) sin copiar el buffer interno.
+    pub fn next_event_ref(&mut self) -> Result<Option<BorrowedStreamEvent<'_>>, String> {
+        if let Some((frame_index, timestamp_ms, is_keyframe)) = self.buffered_frame_meta.take() {
+            return Ok(Some(BorrowedStreamEvent::Frame {
+                frame_index,
+                timestamp_ms,
+                is_keyframe,
+                rgba: &self.prev_frame,
+            }));
         }
-        self.read_raw_next_event(true)
+        match self.read_raw_next_event(true)? {
+            Some((frame_index, timestamp_ms, is_keyframe, true)) => {
+                Ok(Some(BorrowedStreamEvent::Frame {
+                    frame_index,
+                    timestamp_ms,
+                    is_keyframe,
+                    rgba: &self.prev_frame,
+                }))
+            }
+            Some((_, timestamp_ms, _, false)) => Ok(Some(BorrowedStreamEvent::Audio {
+                timestamp_ms,
+                samples: &self.audio_buf,
+            })),
+            None => Ok(None),
+        }
     }
 
-    fn read_raw_next_event(&mut self, decode_audio: bool) -> Result<Option<StreamEvent>, String> {
+    /// Devuelve el siguiente evento (`Frame` o `Audio`) en forma propietaria (compatible v1).
+    pub fn next_event(&mut self) -> Result<Option<StreamEvent>, String> {
+        match self.next_event_ref()? {
+            Some(BorrowedStreamEvent::Frame {
+                frame_index,
+                timestamp_ms,
+                is_keyframe,
+                rgba,
+            }) => Ok(Some(StreamEvent::Frame {
+                frame_index,
+                timestamp_ms,
+                is_keyframe,
+                rgba: rgba.to_vec(),
+            })),
+            Some(BorrowedStreamEvent::Audio {
+                timestamp_ms,
+                samples,
+            }) => Ok(Some(StreamEvent::Audio {
+                timestamp_ms,
+                samples: samples.to_vec(),
+            })),
+            None => Ok(None),
+        }
+    }
+
+    /// Avanza al siguiente evento interno y devuelve `(frame_or_0, ts_ms, is_keyframe, is_video)`.
+    fn read_raw_next_event(&mut self, decode_audio: bool) -> Result<Option<(u32, u32, bool, bool)>, String> {
         loop {
             if self.pos >= self.header.index_offset {
                 return Ok(None);
@@ -608,13 +804,13 @@ impl StreamingDecoder {
                 continue;
             }
 
-            let mut payload = vec![0u8; payload_len];
+            self.payload_buf.resize(payload_len, 0);
             self.reader
-                .read_exact(&mut payload)
+                .read_exact(&mut self.payload_buf)
                 .map_err(|e| format!("Payload de chunk truncado: {e}"))?;
 
             let mut hasher = Hasher::new();
-            hasher.update(&payload);
+            hasher.update(&self.payload_buf);
             if hasher.finalize() != stored_crc {
                 return Err(format!("CRC32 inválido en offset {}", self.pos));
             }
@@ -625,33 +821,32 @@ impl StreamingDecoder {
 
             match chunk_type {
                 ChunkType::Keyframe => {
-                    let frame = decode_keyframe(&payload, width, height, self.header.epsilon)?;
+                    self.cur_frame =
+                        decode_keyframe(&self.payload_buf, width, height, self.header.epsilon)?;
+                    std::mem::swap(&mut self.prev_frame, &mut self.cur_frame);
+                    self.has_prev = true;
                     let idx = self.frame_idx;
-                    self.prev_frame = Some(frame.clone());
                     self.frame_idx += 1;
-                    return Ok(Some(StreamEvent::Frame {
-                        frame_index: idx,
-                        timestamp_ms,
-                        is_keyframe: true,
-                        rgba: frame,
-                    }));
+                    return Ok(Some((idx, timestamp_ms, true, true)));
                 }
                 ChunkType::Delta => {
-                    let prev = self
-                        .prev_frame
-                        .as_ref()
-                        .ok_or_else(|| "Delta frame encontrado antes de un keyframe".to_string())?;
-                    let frame =
-                        decode_delta_frame(&payload, prev, width, height, self.header.epsilon)?;
+                    if !self.has_prev {
+                        return Err("Delta frame encontrado antes de un keyframe".to_string());
+                    }
+                    let updated = decode_delta_frame_into(
+                        &self.payload_buf,
+                        &self.prev_frame,
+                        width,
+                        height,
+                        self.header.epsilon,
+                        &mut self.cur_frame,
+                    )?;
+                    if updated {
+                        std::mem::swap(&mut self.prev_frame, &mut self.cur_frame);
+                    }
                     let idx = self.frame_idx;
-                    self.prev_frame = Some(frame.clone());
                     self.frame_idx += 1;
-                    return Ok(Some(StreamEvent::Frame {
-                        frame_index: idx,
-                        timestamp_ms,
-                        is_keyframe: false,
-                        rgba: frame,
-                    }));
+                    return Ok(Some((idx, timestamp_ms, false, true)));
                 }
                 ChunkType::Audio => {
                     if self.header.audio_channels == 0 {
@@ -659,11 +854,9 @@ impl StreamingDecoder {
                             "Chunk de audio inesperado en archivo sin pista de audio".into(),
                         );
                     }
-                    let samples = decode_audio_chunk(self.header.audio_channels, &payload)?;
-                    return Ok(Some(StreamEvent::Audio {
-                        timestamp_ms,
-                        samples,
-                    }));
+                    self.audio_buf =
+                        decode_audio_chunk(self.header.audio_channels, &self.payload_buf)?;
+                    return Ok(Some((0, timestamp_ms, false, false)));
                 }
             }
         }

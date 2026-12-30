@@ -111,6 +111,9 @@ fun ConverterScreen(
                 selectedVideo = info
                 outputName = info.displayName.substringBeforeLast('.').replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24)
                 durationSec = (info.durationMs / 1000f).coerceIn(1f, 15f)
+                if (info.frameRate > 0) {
+                    targetFps = VideoExtractor.clampTargetFps(info.frameRate, targetFps.roundToInt()).toFloat()
+                }
             }
         }
     }
@@ -145,9 +148,15 @@ fun ConverterScreen(
                     val vid = selectedVideo
                     if (vid != null) {
                         val (sw, sh) = VideoExtractor.computeScaledSize(vid.width, vid.height, presetDim)
+                        val effPreviewFps = VideoExtractor.clampTargetFps(vid.frameRate, targetFps.roundToInt())
                         KeyValueRow("Archivo", vid.displayName)
                         KeyValueRow("Resolución original", "${vid.width}×${vid.height}")
-                        KeyValueRow("Salida .sllo", "${sw}×${sh} · ${targetFps.roundToInt()} fps", SelloTeal)
+                        KeyValueRow(
+                            "FPS original",
+                            if (vid.frameRate > 0) "${vid.frameRate} fps (tope sin duplicar)" else "Desconocido (máx. 60)",
+                            if (vid.frameRate > 0) SelloAmber else SelloTextMuted,
+                        )
+                        KeyValueRow("Salida .sllo", "${sw}×${sh} · $effPreviewFps fps", SelloTeal)
                         KeyValueRow("Duración", formatDuration(vid.durationMs))
                         KeyValueRow("Audio detectado", if (vid.hasAudio) "${vid.sampleRate} Hz · ${vid.channels} ch" else "No", if (vid.hasAudio) SelloEmerald else SelloTextMuted)
                     } else {
@@ -186,14 +195,30 @@ fun ConverterScreen(
                         }
                     }
 
-                    Text("FPS objetivo: ${targetFps.roundToInt()}", color = SelloTextMuted, fontSize = 12.sp)
-                    Slider(
-                        value = targetFps,
-                        onValueChange = { targetFps = it },
-                        valueRange = 10f..60f,
-                        steps = 49,
-                        colors = SliderDefaults.colors(thumbColor = SelloTeal, activeTrackColor = SelloTeal),
+                    val sourceFps = selectedVideo?.frameRate ?: 0
+                    val maxSliderFps = if (sourceFps in 1..60) sourceFps else 60
+                    val effSliderFps = VideoExtractor.clampTargetFps(sourceFps, targetFps.roundToInt())
+                    Text(
+                        if (sourceFps in 1..60) "FPS objetivo: $effSliderFps (máx. real: $sourceFps)"
+                        else "FPS objetivo: $effSliderFps",
+                        color = SelloTextMuted,
+                        fontSize = 12.sp,
                     )
+                    if (maxSliderFps > 10) {
+                        Slider(
+                            value = targetFps.coerceIn(10f, maxSliderFps.toFloat()),
+                            onValueChange = { targetFps = it },
+                            valueRange = 10f..maxSliderFps.toFloat(),
+                            steps = (maxSliderFps - 10 - 1).coerceAtLeast(0),
+                            colors = SliderDefaults.colors(thumbColor = SelloTeal, activeTrackColor = SelloTeal),
+                        )
+                    } else if (sourceFps in 1..10) {
+                        Text(
+                            "El video original es de $sourceFps fps; no se duplicará para evitar inflar el tamaño.",
+                            color = SelloAmber,
+                            fontSize = 11.sp,
+                        )
+                    }
 
                     val maxStart = ((selectedVideo?.durationMs ?: 10_000L) / 1000f - 1f).coerceAtLeast(0f)
                     if (maxStart > 0.5f) {
@@ -280,7 +305,7 @@ fun ConverterScreen(
                                 return@withContext
                             }
                             val (tw, th) = VideoExtractor.computeScaledSize(vid.width, vid.height, presetDim)
-                            val fps = targetFps.roundToInt().coerceIn(1, 60)
+                            val fps = VideoExtractor.clampTargetFps(vid.frameRate, targetFps.roundToInt())
                             val sMs = (startSec * 1000f).toLong()
                             val dMs = (durationSec * 1000f).toLong()
                             val outFile = File(repository.stickersDir, "${outputName.ifBlank { "sticker" }}.sllo")
