@@ -1,4 +1,4 @@
-name: Render Sello Video (Voice + Release)
+name: Render Sello Video (Real CLI Bench + Voice + Release)
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ on:
       release_tag:
         description: "Tag del Pre-Release donde subir el video"
         required: false
-        default: "video-cp1"
+        default: "video-cp2"
       tts_voice:
         description: "Voz edge-tts (ej: es-CO-GonzaloNeural, es-ES-AlvaroNeural, es-AR-TomasNeural)"
         required: false
@@ -30,12 +30,30 @@ permissions:
 jobs:
   render:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout rama de video
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.branch || 'video' }}
+
+      - name: Checkout núcleo Rust desde main (_sello_main)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: _sello_main
+
+      - name: Instalar Rust 1.101.0
+        uses: dtolnay/rust-toolchain@1.101.0
+
+      - name: Compilar último CLI real de Sello (--release)
+        run: |
+          cargo build --release --manifest-path _sello_main/sello/Cargo.toml
+          mkdir -p /tmp/sello-bin
+          cp _sello_main/sello/target/release/sello /tmp/sello-bin/sello
+          chmod +x /tmp/sello-bin/sello
+          cargo clean --manifest-path _sello_main/sello/Cargo.toml
+          /tmp/sello-bin/sello --version
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -48,12 +66,17 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Instalar FFmpeg, fuentes e edge-tts
+      - name: Instalar FFmpeg, fuentes, Pillow y edge-tts
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-liberation
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-liberation fonts-dejavu-core
           sudo apt-get install -y -qq fonts-jetbrains-mono || true
-          python3 -m pip install -q --upgrade pip edge-tts
+          python3 -m pip install -q --upgrade pip edge-tts Pillow
+
+      - name: Ejecutar benchmark REAL sobre las 8 imágenes del video + meme OSTIAS y capturar consola PNG
+        env:
+          SELLO_BIN: /tmp/sello-bin/sello
+        run: python3 run_real_bench.py
 
       - name: Instalar dependencias Node
         run: npm ci
@@ -61,7 +84,7 @@ jobs:
       - name: Preparar navegador headless de Remotion
         run: npx remotion browser ensure
 
-      - name: Generar voz rápida en español y sincronizar timeline.json
+      - name: Generar voz rápida en español con datos reales y sincronizar timeline.json
         env:
           TTS_VOICE: ${{ github.event.inputs.tts_voice || 'es-CO-GonzaloNeural' }}
           TTS_RATE: ${{ github.event.inputs.tts_rate || '+18%' }}
@@ -71,37 +94,41 @@ jobs:
       - name: Verificar TypeScript
         run: npm run typecheck
 
-      - name: Renderizar MP4 vertical con Remotion
-        run: mkdir -p out && npx remotion render src/index.ts SelloDia1CP1 out/sello_dia1_checkpoint1.mp4 --codec=h264 --crf=20 --pixel-format=yuv420p --audio-codec=aac --concurrency=2 --timeout=60000
+      - name: Renderizar MP4 vertical Checkpoint 2 con Remotion
+        run: mkdir -p out && npx remotion render src/index.ts SelloDia1CP1 out/sello_checkpoint2.mp4 --codec=h264 --crf=20 --pixel-format=yuv420p --audio-codec=aac --concurrency=2 --timeout=60000
 
       - name: Mostrar info del video generado
         run: |
-          ls -lh out/sello_dia1_checkpoint1.mp4
-          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 out/sello_dia1_checkpoint1.mp4
+          ls -lh out/sello_checkpoint2.mp4
+          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 out/sello_checkpoint2.mp4
 
-      - name: Subir artefacto MP4
+      - name: Subir artefactos
         uses: actions/upload-artifact@v4
         with:
-          name: sello-dia1-checkpoint1
-          path: out/sello_dia1_checkpoint1.mp4
+          name: sello-checkpoint2
+          path: |
+            out/sello_checkpoint2.mp4
+            src/data/real_bench.json
+            public/bench/cli_raw.log
+            public/bench/cli_capture.png
 
       - name: Publicar Pre-Release en GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.inputs.release_tag || 'video-cp1' }}
+          TAG: ${{ github.event.inputs.release_tag || 'video-cp2' }}
           VOICE_USED: ${{ github.event.inputs.tts_voice || 'es-CO-GonzaloNeural' }}
           RATE_USED: ${{ github.event.inputs.tts_rate || '+18%' }}
         run: |
           TARGET_SHA="$(git rev-parse HEAD)"
-          NOTES="Video vertical 1080x1920 @ 30 fps de Sello v1 (rama video, Checkpoint 1 v1.2): gancho honesto de experimento sin clickbait, animaciones mejoradas (karaoke, visor de camara, 3D tilt, chispas, onda expansiva), pulso 124 BPM y voz rapida (${VOICE_USED}, ${RATE_USED})."
+          NOTES="Checkpoint 2 (video-cp2) de Sello v1 (rama video): benchmark REAL ejecutado en vivo por la CLI compilada desde main (Rust 1.101 --release) sobre las EXACTAS 8 imagenes del video + primer meme real OSTIAS (228x221), tiempos de encode/decode, captura real de consola ('Y no lo digo yo, lo dice la CLI'), voz (${VOICE_USED}, ${RATE_USED}) y aviso de que aun no esta listo para uso publico."
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "Sello Video — Día 1 (Checkpoint 1 v1.2)" --notes "$NOTES"
-            gh release upload "$TAG" out/sello_dia1_checkpoint1.mp4 docs/GUION_DIA1.md public/bench/credits.json --clobber
+            gh release edit "$TAG" --title "Sello Video — Checkpoint 2 (Benchmark CLI real)" --notes "$NOTES"
+            gh release upload "$TAG" out/sello_checkpoint2.mp4 src/data/real_bench.json public/bench/cli_raw.log public/bench/cli_capture.png public/bench/credits.json docs/GUION_CP2.md --clobber
           else
             gh release create "$TAG" \
               --target "$TARGET_SHA" \
               --prerelease \
-              --title "Sello Video — Día 1 (Checkpoint 1 v1.2)" \
+              --title "Sello Video — Checkpoint 2 (Benchmark CLI real)" \
               --notes "$NOTES" \
-              out/sello_dia1_checkpoint1.mp4 docs/GUION_DIA1.md public/bench/credits.json
+              out/sello_checkpoint2.mp4 src/data/real_bench.json public/bench/cli_raw.log public/bench/cli_capture.png public/bench/credits.json docs/GUION_CP2.md
           fi
