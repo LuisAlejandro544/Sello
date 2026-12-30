@@ -13,10 +13,10 @@ export interface TestImageCard {
 }
 
 export const TEST_IMAGES: TestImageCard[] = [
-  { id: 'cat_512', label: 'cat_512', battery: 1, detail: 'Foto real · pelaje fino', accent: '#FF6B1A', kind: 'cat', src: 'cat_preview.jpg' },
-  { id: 'coffee_512', label: 'coffee_512', battery: 1, detail: 'Foto real · tonos suaves', accent: '#F59E0B', kind: 'coffee', src: 'coffee_preview.jpg' },
-  { id: 'graphic_512', label: 'graphic_512', battery: 1, detail: 'Planos y bordes nítidos', accent: '#22D3EE', kind: 'graphic' },
-  { id: 'cat_alpha_512', label: 'cat_alpha_512', battery: 1, detail: 'Recorte circular RGBA', accent: '#34D399', kind: 'alpha', src: 'cat_preview.jpg' },
+  { id: 'cat_512', label: 'cat_512', battery: 1, detail: 'Foto real · pelaje fino', accent: '#FF6B1A', kind: 'cat', src: 'bench/cat_512.png' },
+  { id: 'coffee_512', label: 'coffee_512', battery: 1, detail: 'Foto real · tonos suaves', accent: '#F59E0B', kind: 'coffee', src: 'bench/coffee_512.png' },
+  { id: 'graphic_512', label: 'graphic_512', battery: 1, detail: 'Planos y bordes nítidos', accent: '#22D3EE', kind: 'graphic', src: 'bench/graphic_512.png' },
+  { id: 'cat_alpha_512', label: 'cat_alpha_512', battery: 1, detail: 'Recorte circular RGBA', accent: '#34D399', kind: 'alpha', src: 'bench/cat_512.png' },
   { id: 'portrait_512', label: 'portrait_512', battery: 2, detail: 'Retrato · pecas y pelo', license: 'CC BY 2.0', origRes: '2824×2328', accent: '#FB7185', kind: 'portrait', src: 'bench/portrait_512.png' },
   { id: 'moss_512', label: 'moss_512', battery: 2, detail: 'Macro · gotas en musgo', license: 'Dominio público', origRes: '3008×2000', accent: '#4ADE80', kind: 'moss', src: 'bench/moss_512.png' },
   { id: 'macaw_512', label: 'macaw_512', battery: 2, detail: 'Plumas ultra saturadas', license: 'CC BY-SA 4.0', origRes: '4292×2861', accent: '#F43F5E', kind: 'macaw', src: 'bench/macaw_512.png' },

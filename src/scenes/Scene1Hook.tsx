@@ -1,6 +1,7 @@
-// Escena 1: Gancho de curiosidad honesto ("¿Crear mi propio formato en Rust?"), sin clickbait.
+// Escena 1: Gancho honesto de experimento con datos REALES del benchmark en vivo de las 8 imágenes.
 import React from 'react';
 import { Easing, Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
+import bench from '../data/real_bench.json';
 
 interface SceneProps {
   duration: number;
@@ -15,85 +16,55 @@ export const Scene1Hook: React.FC<SceneProps> = ({ duration }) => {
   const cardIn = spring({ frame: frame - 14, fps, config: { damping: 13, stiffness: 210 } });
   const badgePop = spring({ frame: frame - Math.round(duration * 0.48), fps, config: { damping: 11, stiffness: 260 } });
 
+  const gifTot = bench.summary.totalGifKb;
+  const selloTot = bench.summary.totalSelloKb;
+  const ratio = gifTot / Math.max(1, selloTot);
+
   const countStart = Math.round(duration * 0.22);
   const countEnd = Math.round(duration * 0.62);
-  const countProgress = interpolate(frame, [countStart, countEnd], [0, 1], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
+  const countProgress = interpolate(frame, [countStart, countEnd], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
   const eased = Easing.out(Easing.cubic)(countProgress);
-  const currentKb = (129.84 - eased * (129.84 - 14.81)).toFixed(1);
+  const currentKb = (gifTot - eased * (gifTot - selloTot)).toFixed(0);
   const spinDeg = frame * 1.4;
   const imgZoom = interpolate(frame, [0, duration], [1.0, 1.2], { extrapolateRight: 'clamp' });
   const floatY = Math.sin(frame * 0.1) * 7;
 
   return (
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 30 }}>
-      {/* Etiqueta honesta de experimento */}
       <div
         style={{
           alignSelf: 'flex-start',
           opacity: tagIn,
           transform: `translateY(${(1 - tagIn) * -18}px)`,
           fontFamily: '"JetBrains Mono", monospace',
-          fontSize: 25,
+          fontSize: 24,
           fontWeight: 800,
           color: '#22D3EE',
           backgroundColor: 'rgba(34,211,238,0.14)',
           border: '2px solid rgba(34,211,238,0.65)',
           borderRadius: 12,
           padding: '8px 20px',
-          letterSpacing: 1.5,
+          letterSpacing: 1.4,
         }}
       >
-        // EXPERIMENTO · DÍA 01 EN RUST
+        // CHECKPOINT 2 · BENCHMARK REAL
       </div>
 
-      {/* Pregunta gancho (atrae curiosidad sin prometer de más) */}
-      <div
-        style={{
-          transform: `scale(${0.88 + titleIn * 0.12}) translateY(${(1 - titleIn) * 28}px)`,
-          opacity: titleIn,
-        }}
-      >
-        <div
-          style={{
-            fontSize: 78,
-            fontWeight: 900,
-            lineHeight: 1.0,
-            letterSpacing: -2.2,
-            color: '#FAFAFA',
-          }}
-        >
-          ¿Crear mi propio
+      <div style={{ transform: `scale(${0.88 + titleIn * 0.12}) translateY(${(1 - titleIn) * 28}px)`, opacity: titleIn }}>
+        <div style={{ fontSize: 72, fontWeight: 900, lineHeight: 1.02, letterSpacing: -2.0, color: '#FAFAFA' }}>
+          Mismas imágenes,
           <br />
-          formato de{' '}
-          <span
-            style={{
-              color: '#FF6B1A',
-              backgroundColor: 'rgba(255,107,26,0.16)',
-              borderRadius: 16,
-              padding: '2px 14px',
-            }}
-          >
-            stickers
-          </span>
-          ?
+          pruebas{' '}
+          <span style={{ color: '#FF6B1A', backgroundColor: 'rgba(255,107,26,0.16)', borderRadius: 16, padding: '2px 14px' }}>
+            reales
+          </span>{' '}
+          en CLI
         </div>
-        <div
-          style={{
-            marginTop: 22,
-            fontSize: 34,
-            fontWeight: 600,
-            color: '#D4D4D8',
-            lineHeight: 1.28,
-          }}
-        >
-          Sigue siendo prototipo, pero en <span style={{ color: '#22D3EE', fontWeight: 800 }}>CLI</span> ya pasó esto:
+        <div style={{ marginTop: 22, fontSize: 33, fontWeight: 600, color: '#D4D4D8', lineHeight: 1.28 }}>
+          Compilamos <span style={{ color: '#34D399', fontWeight: 800 }}>Sello en Rust</span> y probamos las 8 fotos exactas de este video:
         </div>
       </div>
 
-      {/* Tarjeta hero con sticker animado girando suavemente + contador en vivo */}
       <div
         style={{
           transform: `scale(${0.9 + cardIn * 0.1}) translateY(${(1 - cardIn) * 32}px)`,
@@ -107,17 +78,8 @@ export const Scene1Hook: React.FC<SceneProps> = ({ duration }) => {
           gap: 28,
         }}
       >
-        {/* Recorte circular con aro punteado giratorio */}
         <div style={{ position: 'relative', width: 204, height: 204, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              borderRadius: '50%',
-              border: '3px dashed rgba(52,211,153,0.75)',
-              transform: `rotate(${spinDeg}deg)`,
-            }}
-          />
+          <div style={{ position: 'absolute', inset: 0, borderRadius: '50%', border: '3px dashed rgba(52,211,153,0.75)', transform: `rotate(${spinDeg}deg)` }} />
           <div
             style={{
               width: 172,
@@ -136,23 +98,21 @@ export const Scene1Hook: React.FC<SceneProps> = ({ duration }) => {
               border: '2px solid #34D399',
             }}
           >
-            <div style={{ width: 136, height: 136, borderRadius: '50%', overflow: 'hidden', border: '3px solid #34D399' }}>
-              <Img src={staticFile('cat_preview.jpg')} style={{ width: '100%', height: '100%', objectFit: 'cover', transform: `scale(${imgZoom})` }} />
-            </div>
+            <Img src={staticFile('bench/cat_alpha_512.png')} style={{ width: '92%', height: '92%', objectFit: 'contain', transform: `scale(${imgZoom})` }} />
           </div>
         </div>
 
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontFamily: '"JetBrains Mono", monospace', fontSize: 22, color: '#A1A1AA', fontWeight: 700, marginBottom: 6 }}>
-            cat_alpha_512 · CLI q=45
+          <div style={{ fontFamily: '"JetBrains Mono", monospace', fontSize: 21, color: '#A1A1AA', fontWeight: 700, marginBottom: 6 }}>
+            TOTAL 8 IMÁGENES · q=45
           </div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
             <span
               style={{
                 fontFamily: '"JetBrains Mono", monospace',
-                fontSize: 80,
+                fontSize: 78,
                 fontWeight: 900,
-                letterSpacing: -2.6,
+                letterSpacing: -2.4,
                 color: countProgress > 0.7 ? '#34D399' : '#FAFAFA',
                 lineHeight: 1,
               }}
@@ -165,7 +125,7 @@ export const Scene1Hook: React.FC<SceneProps> = ({ duration }) => {
             <div
               style={{
                 height: '100%',
-                width: `${100 - eased * 88.6}%`,
+                width: `${100 - eased * ((1 - selloTot / Math.max(1, gifTot)) * 100)}%`,
                 borderRadius: 99,
                 background: countProgress > 0.7 ? 'linear-gradient(90deg, #10B981, #34D399)' : 'linear-gradient(90deg, #EF4444, #FF6B1A)',
               }}
@@ -173,7 +133,7 @@ export const Scene1Hook: React.FC<SceneProps> = ({ duration }) => {
           </div>
           <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <span style={{ fontFamily: '"JetBrains Mono", monospace', fontSize: 19, color: '#D4D4D8' }}>
-              GIF 129.8 → <span style={{ color: '#FF6B1A', fontWeight: 800 }}>Sello v1</span>
+              GIF {gifTot.toFixed(0)}K → <span style={{ color: '#FF6B1A', fontWeight: 800 }}>Sello {selloTot.toFixed(0)}K</span>
             </span>
             {frame >= Math.round(duration * 0.48) && (
               <span
@@ -188,23 +148,15 @@ export const Scene1Hook: React.FC<SceneProps> = ({ duration }) => {
                   padding: '4px 12px',
                 }}
               >
-                8.8×
+                {ratio.toFixed(1)}×
               </span>
             )}
           </div>
         </div>
       </div>
 
-      {/* Aviso de transparencia */}
-      <div
-        style={{
-          fontFamily: '"JetBrains Mono", monospace',
-          fontSize: 22,
-          color: '#A1A1AA',
-          textAlign: 'center',
-        }}
-      >
-        100% código propio en Rust · Sin WebP/VP9 por dentro
+      <div style={{ fontFamily: '"JetBrains Mono", monospace', fontSize: 21, color: '#A1A1AA', textAlign: 'center' }}>
+        {bench.cliVersion} · {bench.runner}
       </div>
     </div>
   );

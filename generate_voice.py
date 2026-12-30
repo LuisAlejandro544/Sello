@@ -1,4 +1,5 @@
-"""Genera voz en español más dinámica (edge-tts) + cama rítmica 124 BPM + SFX y sincroniza timeline.json."""
+"""Genera voz dinámica en español (edge-tts) leyendo los números REALES de src/data/real_bench.json
++ cama rítmica 124 BPM + SFX de corte y sincroniza timeline.json al frame exacto."""
 import asyncio
 import json
 import math
@@ -14,51 +15,62 @@ PITCH = os.getenv("TTS_PITCH", "+3Hz")
 FPS = 30
 SR = 44100
 
-# Guión ágil (~42-48 s), honesto (experimento en CLI, sin clickbait "Deja de usar GIF").
-SCENES = [
-    {
-        "id": "hook",
-        "pauseAfter": 0.22,
-        "text": "¿Qué pasa si creas tu propio formato de stickers desde cero en Rust? Esto es un experimento real, y en consola CLI ya achica un GIF hasta ocho punto ocho veces.",
-    },
-    {
-        "id": "noMemes",
-        "pauseAfter": 0.22,
-        "text": "Dato honesto: no usamos memes de internet. Casi todos ya vienen rotos por recompresión JPEG y arruinan cualquier prueba real.",
-    },
-    {
-        "id": "grid8",
-        "pauseAfter": 0.22,
-        "text": "Usamos ocho imágenes limpias en quinientos doce por quinientos doce: gato, café, gráficos planos, transparencia y cuatro fotos reales de Wikimedia.",
-    },
-    {
-        "id": "zoomShowcase",
-        "pauseAfter": 0.22,
-        "text": "Mira el detalle: retrato con pecas, gotas en musgo, una guacamaya ultra saturada y Times Square lleno de neón.",
-    },
-    {
-        "id": "bars",
-        "pauseAfter": 0.22,
-        "text": "En el retrato a calidad cuarenta y cinco, Sello v1 pesó nueve punto noventa y cinco kilobytes: diecisiete punto cinco por ciento menos que WebP, en doce milisegundos.",
-    },
-    {
-        "id": "outro",
-        "pauseAfter": 0.42,
-        "text": "Igual es un experimento: aún pierde contra AV1 y en neón o plumas gana WebP. Comenta con qué imagen lo probamos en la Parte dos.",
-    },
-]
+
+def fmt_es(num: float, decimals: int = 1) -> str:
+    s = f"{num:.{decimals}f}"
+    return s.replace(".", " punto ")
+
+
+def build_scenes(bench: dict) -> list[dict]:
+    sm = bench["summary"]
+    meme = bench["meme"]
+    wins = sm["winsVsWebp"]
+    avg_dec = fmt_es(sm["avgDecMs"], 1)
+    tot_sello = fmt_es(sm["totalSelloKb"], 0)
+    tot_gif = fmt_es(sm["totalGifKb"], 0)
+    meme_kb = fmt_es(meme["origKb"], 1)
+    best_gif_x = fmt_es(sm["bestVsGif"]["x"], 1)
+
+    return [
+        {
+            "id": "hook",
+            "pauseAfter": 0.20,
+            "text": "¿Qué pasa si pruebas tu propio formato en Rust con las ocho imágenes reales de este video? Nada de números reciclados: hoy corremos el benchmark en vivo.",
+        },
+        {
+            "id": "memeFalse",
+            "pauseAfter": 0.22,
+            "text": f"Esta fue la primera imagen que probamos: un meme de apenas doscientos veintiocho por doscientos veintiuno y {meme_kb} kilobytes en JPEG. Con eso salían resultados falsos.",
+        },
+        {
+            "id": "grid8",
+            "pauseAfter": 0.20,
+            "text": "Por eso esta vez metimos exactamente estas ocho imágenes limpias en quinientos doce por quinientos doce directo al binario de Sello en Rust.",
+        },
+        {
+            "id": "cliCapture",
+            "pauseAfter": 0.24,
+            "text": f"Y no lo digo yo, lo dice la CLI. Mira la captura real de la consola corriendo las ocho pruebas: decodifica en promedio en {avg_dec} milisegundos.",
+        },
+        {
+            "id": "allResults",
+            "pauseAfter": 0.24,
+            "text": f"Aquí están los resultados de todas, no solo una: en total Sello pesó {tot_sello} kilobytes frente a {tot_gif} en GIF, llegando hasta {best_gif_x} veces menos y ganando a WebP en {wins} de ocho.",
+        },
+        {
+            "id": "outro",
+            "pauseAfter": 0.42,
+            "text": "Aclaración importante: esto aún no está listo para uso público, pero lo seguiremos mejorando. Comenta qué imagen difícil metemos en la próxima prueba.",
+        },
+    ]
 
 
 def get_duration(path: str) -> float:
     out = subprocess.check_output(
         [
-            "ffprobe",
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
             path,
         ],
         text=True,
@@ -66,10 +78,10 @@ def get_duration(path: str) -> float:
     return float(out)
 
 
-async def synth_all(voice_dir: str):
+async def synth_all(scenes: list[dict], voice_dir: str):
     os.makedirs(voice_dir, exist_ok=True)
     print(f"Usando voz={VOICE} rate={RATE} pitch={PITCH}")
-    for sc in SCENES:
+    for sc in scenes:
         mp3 = os.path.join(voice_dir, f"{sc['id']}.mp3")
         for attempt in range(1, 4):
             try:
@@ -137,7 +149,7 @@ def make_sfx_bed(total_dur: float, cut_times: list[float], out_wav: str):
             l[idx] += s * (0.85 if open_hat else 1.0)
             r[idx] += s
 
-    def add_synth_blip(t0, freq, dur=0.11, vol=0.032):
+    def add_synth_blip(t0, freq, dur=0.13, vol=0.024):
         i0 = int(t0 * SR)
         ln = int(dur * SR)
         for k in range(ln):
@@ -146,27 +158,25 @@ def make_sfx_bed(total_dur: float, cut_times: list[float], out_wav: str):
                 break
             u = k / ln
             env = math.sin(math.pi * min(1.0, u * 6.0)) * ((1.0 - u) ** 2.6)
-            s = (math.sin(2.0 * math.pi * freq * (k / SR)) + 0.25 * math.sin(4.0 * math.pi * freq * (k / SR))) * env * vol
+            s = (math.sin(2.0 * math.pi * freq * (k / SR)) + 0.22 * math.sin(4.0 * math.pi * freq * (k / SR))) * env * vol
             l[idx] += s
             r[idx] += s
 
-    # Pulso rítmico 124 BPM sutil y energético (no compite con la voz)
     beat = 60.0 / 124.0
     notes = [220.0, 261.63, 293.66, 329.63, 261.63, 329.63, 392.0, 329.63]
     t = 0.0
     bi = 0
     while t < total_dur - 0.1:
         if bi % 2 == 0:
-            add_impact(t, 92.0, 38.0, 0.16, 0.070 if bi % 4 == 0 else 0.048)
+            add_impact(t, 92.0, 38.0, 0.16, 0.068 if bi % 4 == 0 else 0.045)
         if bi % 2 == 1:
             add_hat(t, 0.015, open_hat=(bi % 4 == 3))
         add_hat(t + beat * 0.5, 0.008)
         if bi % 2 == 0:
-            add_synth_blip(t, notes[(bi // 2) % len(notes)], 0.14, 0.024)
+            add_synth_blip(t, notes[(bi // 2) % len(notes)], 0.14, 0.022)
         t += beat
         bi += 1
 
-    # Impacto inicial + riser whoosh en cada corte
     add_impact(0.02, 165.0, 34.0, 0.36, 0.24)
     for ct in cut_times:
         add_whoosh(max(0.0, ct - 0.19), 0.22, 0.12)
@@ -185,16 +195,19 @@ def make_sfx_bed(total_dur: float, cut_times: list[float], out_wav: str):
 
 
 def main():
+    with open("src/data/real_bench.json", "r", encoding="utf-8") as f:
+        bench = json.load(f)
+    scenes = build_scenes(bench)
     voice_dir = "public/voice"
-    asyncio.run(synth_all(voice_dir))
+    asyncio.run(synth_all(scenes, voice_dir))
 
     timeline_scenes = {}
     cut_times = []
     inputs = []
     filter_parts = []
-    cur_sec = 0.12  # arranque casi instantáneo para retención
+    cur_sec = 0.12
 
-    for idx, sc in enumerate(SCENES):
+    for idx, sc in enumerate(scenes):
         mp3 = os.path.join(voice_dir, f"{sc['id']}.mp3")
         dur = get_duration(mp3)
         start_sec = cur_sec
@@ -210,18 +223,15 @@ def main():
             cut_times.append(start_sec)
         delay_ms = int(round(start_sec * 1000))
         inputs.extend(["-i", mp3])
-        filter_parts.append(
-            f"[{idx}:a]adelay={delay_ms}:all=1,volume=1.22[a{idx}]"
-        )
+        filter_parts.append(f"[{idx}:a]adelay={delay_ms}:all=1,volume=1.22[a{idx}]")
         cur_sec = end_sec
 
     total_dur = cur_sec
     total_frames = int(math.ceil(total_dur * FPS))
-    last_id = SCENES[-1]["id"]
-    timeline_scenes[last_id]["endFrame"] = total_frames
+    timeline_scenes[scenes[-1]["id"]]["endFrame"] = total_frames
 
     prev_end = 0
-    for sc in SCENES:
+    for sc in scenes:
         info = timeline_scenes[sc["id"]]
         info["startFrame"] = prev_end
         info["durationFrames"] = max(30, info["endFrame"] - prev_end)
@@ -230,36 +240,26 @@ def main():
     sfx_wav = "public/voice/sfx_bed.wav"
     make_sfx_bed(total_dur, cut_times, sfx_wav)
 
-    bed_idx = len(SCENES)
+    bed_idx = len(scenes)
     inputs.extend(["-i", sfx_wav])
     filter_parts.append(f"[{bed_idx}:a]volume=0.80[bed]")
-    mix_labels = "".join(f"[a{i}]" for i in range(len(SCENES))) + "[bed]"
+    mix_labels = "".join(f"[a{i}]" for i in range(len(scenes))) + "[bed]"
     filter_parts.append(
-        f"{mix_labels}amix=inputs={len(SCENES)+1}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[out]"
+        f"{mix_labels}amix=inputs={len(scenes)+1}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[out]"
     )
 
     out_master = "public/voice_master.wav"
     cmd = [
-        "ffmpeg",
-        "-y",
-        "-v",
-        "error",
+        "ffmpeg", "-y", "-v", "error",
         *inputs,
-        "-filter_complex",
-        ";".join(filter_parts),
-        "-map",
-        "[out]",
-        "-ar",
-        str(SR),
-        "-ac",
-        "2",
-        "-t",
-        f"{total_dur:.3f}",
+        "-filter_complex", ";".join(filter_parts),
+        "-map", "[out]",
+        "-ar", str(SR), "-ac", "2",
+        "-t", f"{total_dur:.3f}",
         out_master,
     ]
     subprocess.run(cmd, check=True)
 
-    os.makedirs("src/data", exist_ok=True)
     tl = {
         "fps": FPS,
         "totalFrames": total_frames,
@@ -269,7 +269,7 @@ def main():
         "pitch": PITCH,
         "scenes": timeline_scenes,
     }
-    with open("src/data/timeline.json", "w") as f:
+    with open("src/data/timeline.json", "w", encoding="utf-8") as f:
         json.dump(tl, f, indent=2)
     print("TIMELINE OK:", json.dumps(tl, indent=2))
 

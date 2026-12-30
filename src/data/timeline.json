@@ -1,52 +1,52 @@
 {
   "fps": 30,
-  "totalFrames": 1440,
-  "totalSeconds": 48.0,
+  "totalFrames": 1560,
+  "totalSeconds": 52.0,
   "voice": "es-CO-GonzaloNeural",
+  "rate": "+18%",
+  "pitch": "+3Hz",
   "scenes": {
     "hook": {
       "startFrame": 0,
-      "endFrame": 225,
-      "durationFrames": 225,
-      "voiceStartSec": 0.2,
-      "voiceDurSec": 6.8
+      "endFrame": 240,
+      "durationFrames": 240,
+      "voiceStartSec": 0.12,
+      "voiceDurSec": 7.6
     },
-    "noMemes": {
-      "startFrame": 225,
-      "endFrame": 480,
-      "durationFrames": 255,
-      "voiceStartSec": 7.5,
-      "voiceDurSec": 8.0
+    "memeFalse": {
+      "startFrame": 240,
+      "endFrame": 510,
+      "durationFrames": 270,
+      "voiceStartSec": 8.0,
+      "voiceDurSec": 8.6
     },
     "grid8": {
-      "startFrame": 480,
-      "endFrame": 735,
-      "durationFrames": 255,
-      "voiceStartSec": 16.0,
-      "voiceDurSec": 8.0
+      "startFrame": 510,
+      "endFrame": 750,
+      "durationFrames": 240,
+      "voiceStartSec": 17.0,
+      "voiceDurSec": 7.6
     },
-    "zoomShowcase": {
-      "startFrame": 735,
-      "endFrame": 990,
-      "durationFrames": 255,
-      "voiceStartSec": 24.5,
-      "voiceDurSec": 8.0
+    "cliCapture": {
+      "startFrame": 750,
+      "endFrame": 1020,
+      "durationFrames": 270,
+      "voiceStartSec": 25.0,
+      "voiceDurSec": 8.6
     },
-    "bars": {
-      "startFrame": 990,
-      "endFrame": 1245,
-      "durationFrames": 255,
-      "voiceStartSec": 33.0,
-      "voiceDurSec": 8.0
+    "allResults": {
+      "startFrame": 1020,
+      "endFrame": 1320,
+      "durationFrames": 300,
+      "voiceStartSec": 34.0,
+      "voiceDurSec": 9.6
     },
     "outro": {
-      "startFrame": 1245,
-      "endFrame": 1440,
-      "durationFrames": 195,
-      "voiceStartSec": 41.5,
-      "voiceDurSec": 5.9
+      "startFrame": 1320,
+      "endFrame": 1560,
+      "durationFrames": 240,
+      "voiceStartSec": 44.0,
+      "voiceDurSec": 7.5
     }
-  },
-  "rate": "+18%",
-  "pitch": "+3Hz"
+  }
 }

@@ -8,44 +8,7 @@ interface SceneProps {
 }
 
 const CardThumb: React.FC<{ item: TestImageCard; frame: number; duration: number }> = ({ item, frame, duration }) => {
-  const z = interpolate(frame, [0, duration], [1.0, 1.2], { extrapolateRight: 'clamp' });
-  if (item.kind === 'graphic') {
-    return (
-      <div
-        style={{
-          width: '100%',
-          height: '100%',
-          background: 'linear-gradient(135deg, #06B6D4 0%, #3B82F6 50%, #F43F5E 100%)',
-          position: 'relative',
-          overflow: 'hidden',
-        }}
-      >
-        <div
-          style={{
-            position: 'absolute',
-            width: 58,
-            height: 58,
-            borderRadius: '50%',
-            backgroundColor: '#FDE047',
-            top: 14,
-            left: 14,
-            transform: `scale(${z})`,
-          }}
-        />
-        <div
-          style={{
-            position: 'absolute',
-            width: 66,
-            height: 66,
-            backgroundColor: '#FFFFFF',
-            bottom: -10,
-            right: -6,
-            transform: `rotate(${22 + frame * 0.6}deg)`,
-          }}
-        />
-      </div>
-    );
-  }
+  const z = interpolate(frame, [0, duration], [1.0, 1.18], { extrapolateRight: 'clamp' });
   if (item.kind === 'alpha') {
     return (
       <div
@@ -62,13 +25,11 @@ const CardThumb: React.FC<{ item: TestImageCard; frame: number; duration: number
           justifyContent: 'center',
         }}
       >
-        <div style={{ width: '78%', height: '78%', borderRadius: '50%', overflow: 'hidden', border: '2px solid #34D399' }}>
-          <Img src={staticFile(item.src ?? 'cat_preview.jpg')} style={{ width: '100%', height: '100%', objectFit: 'cover', transform: `scale(${z})` }} />
-        </div>
+        <Img src={staticFile('bench/cat_alpha_512.png')} style={{ width: '96%', height: '96%', objectFit: 'contain', transform: `scale(${z})` }} />
       </div>
     );
   }
-  return <Img src={staticFile(item.src ?? 'cat_preview.jpg')} style={{ width: '100%', height: '100%', objectFit: 'cover', transform: `scale(${z})` }} />;
+  return <Img src={staticFile(item.src ?? 'bench/cat_512.png')} style={{ width: '100%', height: '100%', objectFit: 'cover', transform: `scale(${z})` }} />;
 };
 
 export const Scene3TestImages: React.FC<SceneProps> = ({ duration }) => {
