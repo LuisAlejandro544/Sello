@@ -3,6 +3,10 @@ name: Render Sello Video (Voice + Release)
 on:
   workflow_dispatch:
     inputs:
+      branch:
+        description: "Rama donde vive el proyecto de video"
+        required: false
+        default: "video"
       release_tag:
         description: "Tag del Pre-Release donde subir el video"
         required: false
@@ -16,8 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout rama video
+      - name: Checkout rama de video
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.branch || 'video' }}
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -67,12 +73,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.inputs.release_tag || 'video-cp1' }}
+          TARGET_BRANCH: ${{ github.event.inputs.branch || 'video' }}
         run: |
+          TARGET_SHA="$(git rev-parse HEAD)"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" out/sello_dia1_checkpoint1.mp4 docs/GUION_DIA1.md public/bench/credits.json --clobber
           else
             gh release create "$TAG" \
-              --target "$GITHUB_SHA" \
+              --target "$TARGET_SHA" \
               --prerelease \
               --title "Sello Video — Día 1 (Checkpoint 1 con voz)" \
               --notes "Video vertical 1080x1920 @ 30 fps para TikTok/Reels/Shorts de Sello v1 (rama video), con voz en español (edge-tts es-MX-JorgeNeural), zooms sobre 4 fotos reales de Wikimedia Commons y guión actualizado (pruebas en CLI, sin mención a teléfono)." \
