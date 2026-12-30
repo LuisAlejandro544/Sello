@@ -102,6 +102,93 @@ pub fn decode_audio_channel(order: u8, residuals: &[i32]) -> Result<Vec<i32>, St
     Ok(out)
 }
 
+/// Calcula el paso de cuantización entero para el modo de audio lossy propio.
+///
+/// `quality = 100` devuelve `1` (sin pérdida). Valores menores incrementan el paso
+/// cuadráticamente en enteros; el canal `Side` usa el doble de paso para ahorrar bits.
+#[inline]
+pub fn audio_quant_step(quality: u8, is_side: bool) -> i32 {
+    let q = quality.clamp(1, 100) as i32;
+    let u = 100 - q;
+    let base = 1 + (u * u) / 10;
+    if is_side { base * 2 } else { base }
+}
+
+/// División entera con redondeo simétrico al entero más cercano.
+#[inline]
+fn div_round_i64(val: i64, divisor: i64) -> i64 {
+    let half = divisor / 2;
+    if val >= 0 {
+        (val + half) / divisor
+    } else {
+        (val - half) / divisor
+    }
+}
+
+/// Codifica un canal de audio usando LPC de lazo cerrado cuantizado (`q_step >= 1`).
+///
+/// El codificador reconstruye las mismas muestras cuantizadas que el decodificador para
+/// evitar deriva acumulada (*drift*) entre muestras consecutivas.
+pub fn encode_audio_channel_lossy(samples: &[i32], q_step: i32) -> (u8, Vec<i32>) {
+    let step = q_step.max(1);
+    if step == 1 {
+        return encode_audio_channel(samples);
+    }
+
+    let step64 = step as i64;
+    let mut best_order = 0u8;
+    let mut best_score = u64::MAX;
+    let mut best_q = Vec::with_capacity(samples.len());
+    let mut current_q = Vec::with_capacity(samples.len());
+    let mut recon = Vec::with_capacity(samples.len());
+
+    for order in 0u8..=3 {
+        current_q.clear();
+        recon.clear();
+        let mut score = 0u64;
+        for (i, &val) in samples.iter().enumerate() {
+            let pred = predict_audio_sample(&recon, i, order) as i64;
+            let err = val as i64 - pred;
+            let q = div_round_i64(err, step64);
+            // Rango seguro para canales mono, Mid y Side (l - r cabe en -65535..=65535).
+            let rec = (pred + q * step64).clamp(-65_535, 65_535) as i32;
+            score += q.unsigned_abs();
+            current_q.push(q as i32);
+            recon.push(rec);
+        }
+        if score < best_score {
+            best_score = score;
+            best_order = order;
+            best_q.clear();
+            best_q.extend_from_slice(&current_q);
+        }
+    }
+
+    (best_order, best_q)
+}
+
+/// Reconstruye un canal de audio cuantizado a partir de `order`, residuos `q` y `q_step`.
+pub fn decode_audio_channel_lossy(
+    order: u8,
+    q_residuals: &[i32],
+    q_step: i32,
+) -> Result<Vec<i32>, String> {
+    if order > 3 {
+        return Err(format!("Orden de predictor de audio inválido: {order}"));
+    }
+    if q_step < 1 {
+        return Err(format!("Paso de cuantización de audio inválido: {q_step}"));
+    }
+    let step64 = q_step as i64;
+    let mut out = Vec::with_capacity(q_residuals.len());
+    for (i, &q) in q_residuals.iter().enumerate() {
+        let pred = predict_audio_sample(&out, i, order) as i64;
+        let rec = (pred + (q as i64) * step64).clamp(-65_535, 65_535) as i32;
+        out.push(rec);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +218,22 @@ mod tests {
         let (order, res) = encode_audio_channel(&onda);
         let back = decode_audio_channel(order, &res).unwrap();
         assert_eq!(back, onda);
+    }
+
+    #[test]
+    fn audio_lossy_mantiene_error_acotado_por_paso() {
+        let onda: Vec<i32> = (0..256)
+            .map(|i| ((i * 213) % 12000) as i32 - 6000)
+            .collect();
+        let step = audio_quant_step(50, false);
+        let (order, q_res) = encode_audio_channel_lossy(&onda, step);
+        let back = decode_audio_channel_lossy(order, &q_res, step).unwrap();
+        for (&orig, &rec) in onda.iter().zip(back.iter()) {
+            assert!(
+                (orig - rec).abs() <= step,
+                "Error de audio {} superó paso {step}",
+                (orig - rec).abs()
+            );
+        }
     }
 }

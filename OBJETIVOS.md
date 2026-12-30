@@ -82,11 +82,19 @@ Cada plano o bloque elige el método más pequeño entre:
 3. **`LZ-Sello` (cadena hash corta de 4 intentos):** comprime repeticiones 2D, planos y texturas antes de la etapa de entropía; usa `extend_from_within` en copias sin solapamiento.
 4. **`rANS` de 32 bits (Range Asymmetric Numeral Systems, normalización a `2^12`):** se acerca a la entropía de Shannon usando **multiplicación entera recíproca precalculada** (sin divisiones ni módulo en el bucle de codificación) y tabla de búsqueda L1 de `4 KiB` al decodificar.
 
-### 3.7. Códec de audio entero propio
+### 3.7. Códec de audio entero propio (lossless y lossy)
 1. Lifting **Mid/Side** reversible bit a bit (`S = L - R`, `M = R + (S >> 1)`).
 2. Selección por bloque del mejor **predictor lineal entero** (orden `0` raw, `1` delta, `2` pendiente lineal, `3` extrapolación cúbica entera).
-3. Mapeo **ZigZag** + **RLE0 + Golomb-Rice adaptativo**.
-4. Chunks independientes para seek y arranque inmediato del sonido junto al fotograma 0.
+3. **Modo lossy opcional** (`FLAG_LOSSY_AUDIO`, etiqueta `0x80 | order` + `q_step`): cuantización entera de lazo cerrado en el dominio del residuo LPC (`audio_quality: 1..=99`, con doble paso en el canal `Side` y sin deriva).
+4. Mapeo **ZigZag** + **RLE0 + Golomb-Rice adaptativo** (o bytes separados + LZ/rANS).
+5. Chunks independientes para seek y arranque inmediato del sonido junto al fotograma 0.
+
+### 3.8. Modo **`lossy` propio** para imágenes (`submodo 6` actual, `submodos 3/4/5` retrocompatibles, 100 % entero)
+1. Conversión con `YCoCg-R` existente y modo cromático adaptativo: **`4:4:4`** completo para `quality >= 90` (evita sangrado en bordes y texto) y submuestreo **`4:2:0`** entero para `quality < 90`.
+2. Transformada **`DCT 8×8` entera sin doble redondeo intermedio** (`dct_2d_forward_raw` con cuantización escalada `× 4096` y `dct_2d_inverse_precise` con 6 bits fraccionarios extra, cero punto flotante, determinista en 32/64 bits).
+3. Matrices perceptuales de cuantización `8×8` (`LUMA_QUANT_8X8` y `CHROMA_QUANT_8X8` **escaladas `2×` en `Co`/`Cg` para compensar el doble rango dinámico de `YCoCg-R`**), **zona muerta suavizada (*dead-zone*)** en AC (`1/2` en `q>=98`, `7/16` en `q=88..=97`, `3/8` en `q=70..=87`, `1/3` en `q<70`) y **predicción DC realmente 2D (`MED` sobre `L`, `U`, `UL`)**.
+4. Coeficientes **`AC` por bloque en orden zigzag** con **`EOB`**, **`ZRL`** (16 ceros) y tokens **`(zero_run, cat)`** comprimidos con **`rANS` multicontexto de 4 bandas de frecuencia** (o fallback orden 0/LZ si es menor en imágenes diminutas) + `extra_bits` comprimido de forma ligera (`compress_extra_bits`, sin `LZ-Sello` en bits aleatorios).
+5. **Alpha inteligente** (`0 = opaco`, `1 = 8-bit lossless` si hay semitransparencias, `2 = binario 1-bit` empaquetado + comprimido si solo hay `0`/`255`), ***edge padding* automático** en `A=0` (8 pasadas enteras antes de la DCT para eliminar halos en recortes) y **fallback condicional a lossless** (`q>=88` o `lossy >= width*height/2`). Se mantiene decodificación de `submodo 3` (`WHT 8×8`), `submodo 4` (`DCT v1`) y `submodo 5` (`DCT v2`).
 
 ---
 
@@ -97,7 +105,7 @@ Todos los enteros están en **little-endian**.
 1. **Cabecera fija (`48` bytes):**
    - Magic: `b"SELLO\0\x01\0"` (8 bytes)
    - `width` (`u16`), `height` (`u16`), `fps_num` (`u32`), `fps_den` (`u32`)
-   - `frame_count` (`u32`), `gop_size` (`u16`), `flags` (`u16`: lossless / near-lossless / audio / clean-alpha / bucle)
+   - `frame_count` (`u32`), `gop_size` (`u16`), `flags` (`u16`: lossless / near-lossless / lossy / audio / audio-lossy / clean-alpha / bucle)
    - `epsilon` (`u8`), `preset_id` (`u8`), `audio_channels` (`u8`), `audio_reserved` (`u8`)
    - `audio_sample_rate` (`u32`), `audio_total_samples` (`u32`)
    - `index_offset` (`u64`) — puntero directo a la tabla de índice al final
@@ -117,7 +125,8 @@ Todos los enteros están en **little-endian**.
 ## 5. Comandos CLI Disponibles
 
 - `sello encode` — Codifica un video (vía `ffmpeg` externo solo como lector de entrada), o una escena sintética de prueba, a `.sllo` (lossless o near-lossless con `ε`, GOP configurable, presets `pequeno`/`tipico`/`grande`).
-- `sello decode` — Decodifica `.sllo` y verifica integridad CRC32; opcionalmente exporta video/secuencia mediante `ffmpeg` externo y valida fidelidad.
+- `sello image` — Crea un sticker de imagen fija (`.sllo`) con el modo **`lossy` propio** (`--quality 1..=100` o `--lossless`), recorte (`--crop X,Y,W,H`), redimensionado proporcional entero, texto estilo sticker con fuente bitmap `5×7` propia (`--text`) y audio comprimido opcional (`--audio`, `--audio-quality`, `--mono`).
+- `sello decode` — Decodifica `.sllo` y verifica integridad CRC32; opcionalmente exporta video o imagen única (`.png`/`.jpg`/`.webp`) mediante `ffmpeg` externo y valida fidelidad.
 - `sello info` — Inspecciona cabecera, perfil, FPS, audio, índice de keyframes, ratio de compresión y CRC32.
 - `sello bench` — Mide tiempo de codificación, tiempo de decodificación, FPS alcanzable, peso final, **PSNR / MAE / MaxError** y compara contra:
   - **WebP animado lossless máxima compresión** (`libwebp -lossless 1 -compression_level 6`)

@@ -25,13 +25,19 @@ use crate::container::header::{HEADER_SIZE, SelloHeader};
 use crate::container::index::{IndexEntry, serialize_index};
 use crate::container::io::{CHUNK_HEADER_SIZE, Chunk, ChunkType, write_chunk};
 use crate::container::{
-    FLAG_CLEAN_ALPHA, FLAG_HAS_AUDIO, FLAG_LOOP, FLAG_NEAR_LOSSLESS, MAX_DURATION_SECS,
-    MAX_FPS, MAX_FRAMES, MAX_HEIGHT, MAX_WIDTH, ResolutionPreset,
+    FLAG_CLEAN_ALPHA, FLAG_HAS_AUDIO, FLAG_LOOP, FLAG_LOSSY, FLAG_LOSSY_AUDIO, FLAG_NEAR_LOSSLESS,
+    MAX_DURATION_SECS, MAX_FPS, MAX_FRAMES, MAX_HEIGHT, MAX_WIDTH, ResolutionPreset,
 };
-use crate::entropy::{compress_bytes, compress_i16_plane, compress_i32_audio};
-use crate::math::audio_lpc::{encode_audio_channel, stereo_to_mid_side};
+use crate::entropy::{compress_bytes, compress_extra_bits, compress_i16_plane, compress_i32_audio, rans};
+use crate::math::audio_lpc::{
+    audio_quant_step, encode_audio_channel, encode_audio_channel_lossy, stereo_to_mid_side,
+};
 use crate::math::color::{
     clean_transparent_rgb, rgb_to_ycocg_r, rgba_to_direct_planes, rgba_to_ycocg_planes,
+};
+use crate::math::lossy::{
+    AC_NUM_CTX, ChromaMode, encode_ac_rle_eob_ctx, encode_lossy_dct_v3, pack_alpha_1bit,
+    pad_transparent_rgb,
 };
 use crate::math::motion::{
     BLOCK_SIZE, BlockMode, build_motion_prediction_into, find_best_block_mode_with_hint,
@@ -39,7 +45,7 @@ use crate::math::motion::{
 };
 use crate::math::predict::{dequantize_residual, encode_plane_adaptive, quantize_residual};
 
-use super::{AudioTrack, EncodeOptions, StickerInput};
+use super::{AudioTrack, EncodeOptions, ImageEncodeOptions, StickerInput};
 
 const AUDIO_CHUNK_FRAMES: usize = 2048;
 
@@ -159,6 +165,97 @@ fn encode_keyframe(rgba: &[u8], width: usize, height: usize, epsilon: u8) -> (Ve
         return (pal_payload, rgba.to_vec());
     }
     (plane_payload, recon)
+}
+
+/// Codifica un keyframe con el modo lossy propio (`submodo 6`: `YCoCg-R + DCT 8×8 v3`).
+///
+/// Mejoras respecto a `submodo 5`:
+/// - Cuantización `Co`/`Cg` corregida al doble rango dinámico real de `YCoCg-R`.
+/// - `rANS` multicontexto (4 bandas de frecuencia zigzag) para tokens AC con fallback a orden 0.
+/// - Alpha inteligente: `0 = opaco`, `1 = 8-bit lossless`, `2 = binario 1-bit` comprimido.
+/// - Relleno de bordes transparentes (*edge padding*) antes de la DCT `8×8`.
+/// - `compress_extra_bits` ligero (sin malgastar CPU en `LZ-Sello` sobre bits aleatorios).
+fn encode_keyframe_lossy(rgba: &[u8], width: usize, height: usize, quality: u8) -> Result<Vec<u8>, String> {
+    let q = quality.clamp(1, 100);
+    let chroma = ChromaMode::for_quality(q);
+
+    let mut has_transparent = false;
+    let mut has_semitransparent = false;
+    for px in rgba.chunks_exact(4) {
+        if px[3] == 0 {
+            has_transparent = true;
+        } else if px[3] < 255 {
+            has_semitransparent = true;
+            break;
+        }
+    }
+    let alpha_mode = if has_semitransparent {
+        1u8 // 8-bit lossless
+    } else if has_transparent {
+        2u8 // binario 1-bit exacto
+    } else {
+        0u8 // completamente opaco
+    };
+
+    let mut payload = Vec::with_capacity(rgba.len() / 10 + 64);
+    payload.push(6u8); // submodo 6 = lossy propio YCoCg-R + DCT 8x8 v3
+    payload.push(q);
+    payload.push(alpha_mode);
+    payload.push(chroma as u8);
+
+    match alpha_mode {
+        1 => {
+            let a_plane: Vec<i16> = rgba.chunks_exact(4).map(|px| px[3] as i16).collect();
+            let (filters, residuals, _) =
+                encode_plane_adaptive(&a_plane, width, height, 0, 0, 255);
+            let comp_filters = compress_bytes(&filters);
+            let comp_res = compress_i16_plane(&residuals);
+            write_len_prefixed(&mut payload, &comp_filters);
+            write_len_prefixed(&mut payload, &comp_res);
+        }
+        2 => {
+            let packed = pack_alpha_1bit(rgba);
+            let comp_alpha = compress_bytes(&packed);
+            write_len_prefixed(&mut payload, &comp_alpha);
+        }
+        _ => {}
+    }
+
+    // Si hay píxeles totalmente transparentes, propaga el color del borde para evitar halos DCT.
+    let padded_buf;
+    let dct_rgba: &[u8] = if has_transparent {
+        padded_buf = pad_transparent_rgb(rgba, width, height);
+        &padded_buf
+    } else {
+        rgba
+    };
+
+    let lossy = encode_lossy_dct_v3(dct_rgba, width, height, q, chroma);
+    for plane in [&lossy.y, &lossy.co, &lossy.cg] {
+        let comp_dc = compress_i16_plane(&plane.dc_deltas);
+        let ac_rle = encode_ac_rle_eob_ctx(&plane.ac_blocks, plane.num_blocks)?;
+
+        // Elige el más pequeño entre compresión clásica (tag 0) y rANS multicontexto (tag 1).
+        let base_tokens = compress_bytes(&ac_rle.tokens);
+        let ctx_tokens = rans::encode_ctx(&ac_rle.tokens, &ac_rle.contexts, AC_NUM_CTX)?;
+        let comp_tokens = if ctx_tokens.len() < base_tokens.len() {
+            let mut v = Vec::with_capacity(1 + ctx_tokens.len());
+            v.push(1u8);
+            v.extend_from_slice(&ctx_tokens);
+            v
+        } else {
+            let mut v = Vec::with_capacity(1 + base_tokens.len());
+            v.push(0u8);
+            v.extend_from_slice(&base_tokens);
+            v
+        };
+
+        let comp_bits = compress_extra_bits(&ac_rle.extra_bits);
+        write_len_prefixed(&mut payload, &comp_dc);
+        write_len_prefixed(&mut payload, &comp_tokens);
+        write_len_prefixed(&mut payload, &comp_bits);
+    }
+    Ok(payload)
 }
 
 /// Codifica el candidato disperso `submode 1` (compatible v1) cuando hay pocos bloques `DeltaMv`.
@@ -417,6 +514,61 @@ fn encode_audio_chunk(channels: u8, interleaved: &[i16]) -> Vec<u8> {
         payload.push(ord_m);
         write_len_prefixed(&mut payload, &comp_m);
         payload.push(ord_s);
+        write_len_prefixed(&mut payload, &comp_s);
+    }
+
+    payload
+}
+
+/// Codifica un chunk de audio PCM16 permitiendo cuantización LPC propia en lazo cerrado.
+///
+/// Cuando `audio_quality` es `None` o `100`, emite exactamente el formato lossless v1.
+fn encode_audio_chunk_with_quality(
+    channels: u8,
+    interleaved: &[i16],
+    audio_quality: Option<u8>,
+) -> Vec<u8> {
+    let Some(q) = audio_quality else {
+        return encode_audio_chunk(channels, interleaved);
+    };
+    if q >= 100 {
+        return encode_audio_chunk(channels, interleaved);
+    }
+    let step_main = audio_quant_step(q, false).clamp(1, u16::MAX as i32);
+    if step_main <= 1 {
+        return encode_audio_chunk(channels, interleaved);
+    }
+
+    let frames = interleaved.len() / channels as usize;
+    let mut payload = Vec::with_capacity(interleaved.len() + 32);
+    payload.extend_from_slice(&(frames as u32).to_le_bytes());
+
+    if channels == 1 {
+        let ch0: Vec<i32> = interleaved.iter().map(|&s| s as i32).collect();
+        let (order, res) = encode_audio_channel_lossy(&ch0, step_main);
+        let comp = compress_i32_audio(&res);
+        payload.push(0x80 | order);
+        payload.extend_from_slice(&(step_main as u16).to_le_bytes());
+        write_len_prefixed(&mut payload, &comp);
+    } else {
+        let step_side = audio_quant_step(q, true).clamp(1, u16::MAX as i32);
+        let mut mid = Vec::with_capacity(frames);
+        let mut side = Vec::with_capacity(frames);
+        for pair in interleaved.chunks_exact(2) {
+            let (m, s) = stereo_to_mid_side(pair[0], pair[1]);
+            mid.push(m);
+            side.push(s);
+        }
+        let (ord_m, res_m) = encode_audio_channel_lossy(&mid, step_main);
+        let (ord_s, res_s) = encode_audio_channel_lossy(&side, step_side);
+        let comp_m = compress_i32_audio(&res_m);
+        let comp_s = compress_i32_audio(&res_s);
+
+        payload.push(0x80 | ord_m);
+        payload.extend_from_slice(&(step_main as u16).to_le_bytes());
+        write_len_prefixed(&mut payload, &comp_m);
+        payload.push(0x80 | ord_s);
+        payload.extend_from_slice(&(step_side as u16).to_le_bytes());
         write_len_prefixed(&mut payload, &comp_s);
     }
 
@@ -774,6 +926,174 @@ pub fn encode_sticker(input: &StickerInput, options: &EncodeOptions) -> Result<V
     Ok(cursor.into_inner())
 }
 
+/// Codifica un sticker de imagen fija (1 fotograma `RGBA8`) con audio opcional comprimido.
+///
+/// Usa el modo lossy propio `YCoCg-R + DCT 8×8 v3` (`submodo 6`: escala `Co`/`Cg` real,
+/// `rANS` multicontexto en AC, alpha binario `1 bit` + *edge padding* y `extra_bits` ligero)
+/// cuando `options.lossy_quality` es `Some(q)`, con fallback automático a lossless exacto (`ε=0`)
+/// en calidades altas (`q >= 88`) o cuando el resultado lossy es grande respecto a la imagen.
+pub fn encode_image_sticker(
+    rgba: &[u8],
+    width: u16,
+    height: u16,
+    audio: Option<&AudioTrack>,
+    options: &ImageEncodeOptions,
+) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 || width > MAX_WIDTH || height > MAX_HEIGHT {
+        return Err(format!(
+            "Resolución {width}x{height} fuera de rango (1..={MAX_WIDTH}x1..={MAX_HEIGHT})"
+        ));
+    }
+    let expected_len = width as usize * height as usize * 4;
+    if rgba.len() != expected_len {
+        return Err(format!(
+            "Buffer RGBA inválido: {} bytes (esperados {expected_len})",
+            rgba.len()
+        ));
+    }
+
+    let (audio_channels, audio_sample_rate, fps_den) = match audio {
+        Some(a) if a.channels == 1 || a.channels == 2 => {
+            if a.sample_rate == 0 {
+                return Err("La frecuencia de muestreo de audio debe ser mayor que 0".into());
+            }
+            if !a.samples.len().is_multiple_of(a.channels as usize) {
+                return Err(
+                    "La cantidad de muestras de audio no es múltiplo de los canales".into(),
+                );
+            }
+            let total_audio_frames = a.samples.len() / a.channels as usize;
+            let secs = total_audio_frames
+                .div_ceil(a.sample_rate as usize)
+                .clamp(1, MAX_DURATION_SECS as usize) as u32;
+            (a.channels, a.sample_rate, secs)
+        }
+        Some(a) => return Err(format!("Canales de audio no soportados: {}", a.channels)),
+        None => (0, 0, 1),
+    };
+
+    let use_lossy_audio =
+        audio_channels > 0 && options.audio_quality.is_some_and(|q| q < 100);
+
+    let mut flags = 0u16;
+    if options.loop_playback {
+        flags |= FLAG_LOOP;
+    }
+    if audio_channels > 0 {
+        flags |= FLAG_HAS_AUDIO;
+    }
+    if options.clean_alpha {
+        flags |= FLAG_CLEAN_ALPHA;
+    }
+    if use_lossy_audio {
+        flags |= FLAG_LOSSY_AUDIO;
+    }
+
+    let cleaned;
+    let frame_slice: &[u8] = if options.clean_alpha {
+        let mut buf = rgba.to_vec();
+        clean_transparent_rgb(&mut buf);
+        cleaned = buf;
+        &cleaned
+    } else {
+        rgba
+    };
+
+    let pixel_count = width as usize * height as usize;
+    let (key_payload, used_lossy) = match options.lossy_quality {
+        Some(q) => {
+            let lossy_payload =
+                encode_keyframe_lossy(frame_slice, width as usize, height as usize, q)?;
+            // Solo ejecuta el codificador lossless completo cuando tiene sentido real
+            // (calidad muy alta o archivo lossy grande), evitando doble CPU en fotos q<=85.
+            if q >= 88 || lossy_payload.len() >= pixel_count / 2 {
+                let lossless_payload =
+                    encode_keyframe(frame_slice, width as usize, height as usize, 0).0;
+                if lossless_payload.len() <= lossy_payload.len() {
+                    (lossless_payload, false)
+                } else {
+                    (lossy_payload, true)
+                }
+            } else {
+                (lossy_payload, true)
+            }
+        }
+        None => (
+            encode_keyframe(frame_slice, width as usize, height as usize, 0).0,
+            false,
+        ),
+    };
+    if used_lossy {
+        flags |= FLAG_LOSSY;
+    }
+
+    let mut out = Vec::with_capacity(HEADER_SIZE + key_payload.len() + 64);
+    out.extend_from_slice(&[0u8; HEADER_SIZE]);
+
+    let key_offset = out.len() as u64;
+    write_chunk(
+        &mut out,
+        &Chunk {
+            chunk_type: ChunkType::Keyframe,
+            flags: 0,
+            timestamp_ms: 0,
+            payload: key_payload,
+        },
+    );
+
+    if let Some(track) = audio {
+        let ch = track.channels as usize;
+        let total_frames = track.samples.len() / ch;
+        let mut pos = 0usize;
+        while pos < total_frames {
+            let end = (pos + AUDIO_CHUNK_FRAMES).min(total_frames);
+            let ts_ms = ((pos as u128) * 1000 / (track.sample_rate as u128)) as u32;
+            let payload = encode_audio_chunk_with_quality(
+                track.channels,
+                &track.samples[pos * ch..end * ch],
+                options.audio_quality,
+            );
+            write_chunk(
+                &mut out,
+                &Chunk {
+                    chunk_type: ChunkType::Audio,
+                    flags: 0,
+                    timestamp_ms: ts_ms,
+                    payload,
+                },
+            );
+            pos = end;
+        }
+    }
+
+    let index_offset = out.len() as u64;
+    let index_bytes = serialize_index(&[IndexEntry {
+        frame_index: 0,
+        chunk_offset: key_offset,
+        timestamp_ms: 0,
+        is_keyframe: true,
+    }]);
+    out.extend_from_slice(&index_bytes);
+
+    let header = SelloHeader {
+        width,
+        height,
+        fps_num: 1,
+        fps_den,
+        frame_count: 1,
+        gop_size: 1,
+        flags,
+        epsilon: 0,
+        preset: ResolutionPreset::from_dims(width, height),
+        audio_channels,
+        audio_sample_rate,
+        index_offset,
+    };
+    header.validate()?;
+    out[0..HEADER_SIZE].copy_from_slice(&header.to_bytes());
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -818,5 +1138,91 @@ mod tests {
                 assert!(a.abs_diff(b) <= eps, "Error superó epsilon={eps}: {a} vs {b}");
             }
         }
+    }
+
+    #[test]
+    fn sticker_imagen_lossy_con_audio_comprimido_roundtrip() {
+        let w = 64u16;
+        let h = 48u16;
+        let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+        for y in 0..h {
+            for x in 0..w {
+                rgba.push((x * 3) as u8);
+                rgba.push((y * 5) as u8);
+                rgba.push(((x + y) * 2) as u8);
+                rgba.push(if x < 10 { 0 } else { 255 });
+            }
+        }
+
+        let samples: Vec<i16> = (0..4096)
+            .map(|i| (((i * 31) % 8000) as i16) - 4000)
+            .collect();
+        let audio = AudioTrack {
+            sample_rate: 16000,
+            channels: 1,
+            samples,
+        };
+
+        let opts = ImageEncodeOptions {
+            lossy_quality: Some(65),
+            audio_quality: Some(45),
+            clean_alpha: true,
+            loop_playback: true,
+        };
+
+        let encoded = encode_image_sticker(&rgba, w, h, Some(&audio), &opts).unwrap();
+        let decoded = decode_sticker(&encoded).unwrap();
+        assert_eq!(decoded.header.frame_count, 1);
+        assert_ne!(decoded.header.flags & FLAG_LOSSY, 0);
+        assert_ne!(decoded.header.flags & FLAG_LOSSY_AUDIO, 0);
+        assert_eq!(decoded.frames[0].len(), rgba.len());
+        assert_eq!(decoded.audio.unwrap().samples.len(), audio.samples.len());
+        // Verifica que el canal alpha transparente se conserva exactamente.
+        assert_eq!(decoded.frames[0][3], 0);
+    }
+
+    #[test]
+    fn sticker_imagen_q100_evita_despilfarro_usando_lossless() {
+        let w = 64u16;
+        let h = 64u16;
+        let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let c = if ((x / 8) + (y / 8)) % 2 == 0 { 220 } else { 30 };
+                rgba.extend_from_slice(&[c, (x * 4) as u8, (y * 4) as u8, 255]);
+            }
+        }
+        let ll_bytes = encode_image_sticker(
+            &rgba,
+            w,
+            h,
+            None,
+            &ImageEncodeOptions {
+                lossy_quality: None,
+                audio_quality: None,
+                clean_alpha: false,
+                loop_playback: true,
+            },
+        )
+        .unwrap();
+        let q100_bytes = encode_image_sticker(
+            &rgba,
+            w,
+            h,
+            None,
+            &ImageEncodeOptions {
+                lossy_quality: Some(100),
+                audio_quality: None,
+                clean_alpha: false,
+                loop_playback: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            q100_bytes.len() <= ll_bytes.len(),
+            "q=100 ({} B) no debe superar a lossless ({} B)",
+            q100_bytes.len(),
+            ll_bytes.len()
+        );
     }
 }

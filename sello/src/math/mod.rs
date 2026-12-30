@@ -6,5 +6,6 @@
 
 pub mod audio_lpc;
 pub mod color;
+pub mod lossy;
 pub mod motion;
 pub mod predict;

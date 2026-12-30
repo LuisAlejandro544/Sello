@@ -1,0 +1,25 @@
+# Crate aislado para compilar el núcleo puro Rust "sello" a WebAssembly (.wasm).
+# Expone una ABI C mínima y determinista sin dependencias adicionales ni licencias copyleft.
+
+[package]
+name = "sello-wasm"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.101"
+description = "Puente WebAssembly (C-ABI sin dependencias extra) para codificar, decodificar e inspeccionar stickers .sllo en el navegador."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Núcleo puro en enteros deterministas (sin WebP, VP9, H.264 ni ffmpeg).
+sello = { path = "../sello" }
+
+[profile.release]
+# Binario .wasm compacto y rápido para móviles y navegadores (eliminando código muerto CLI).
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,55 @@
+# Flujo manual para compilar el módulo WebAssembly "sello_wasm.wasm" (sin activar en cada push).
+# Se ejecuta únicamente desde la pestaña "Actions" de GitHub (workflow_dispatch).
+
+name: Compilar Sello WASM
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Ejecutar pruebas unitarias antes de compilar .wasm"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build-wasm:
+    name: Compilar sello_wasm.wasm (wasm32-unknown-unknown)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.101.0 con destino wasm32-unknown-unknown
+        uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Ejecutar cargo check y pruebas nativas
+        if: ${{ github.event.inputs.run_tests != 'false' }}
+        run: |
+          cargo check --manifest-path sello-wasm/Cargo.toml --all-targets
+          cargo test --manifest-path sello-wasm/Cargo.toml
+
+      - name: Compilar binario WebAssembly en modo release
+        run: |
+          cargo build --manifest-path sello-wasm/Cargo.toml --release --target wasm32-unknown-unknown
+          mkdir -p dist-wasm
+          cp sello-wasm/target/wasm32-unknown-unknown/release/sello_wasm.wasm dist-wasm/sello_wasm.wasm
+          ls -lh dist-wasm/sello_wasm.wasm
+          sha256sum dist-wasm/sello_wasm.wasm > dist-wasm/SHA256SUMS.txt
+
+      - name: Limpiar artefactos target
+        if: always()
+        run: |
+          cargo clean --manifest-path sello-wasm/Cargo.toml
+          cargo clean --manifest-path sello/Cargo.toml
+
+      - name: Subir artefacto sello_wasm.wasm
+        uses: actions/upload-artifact@v4
+        with:
+          name: sello-wasm
+          path: dist-wasm/

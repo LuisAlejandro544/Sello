@@ -12,13 +12,18 @@ use clap::{Parser, Subcommand, ValueEnum};
 use crate::bench::run_benchmark;
 use crate::bench::synthetic::{SyntheticScene, generate_synthetic_sticker};
 use crate::codec::{
-    AudioTrack, EncodeOptions, StickerInput, StreamEncoder, clamp_target_fps, decode_sticker,
-    inspect_sticker,
+    AudioTrack, EncodeOptions, ImageEncodeOptions, StickerInput, StreamEncoder, clamp_target_fps,
+    decode_sticker, encode_image_sticker, inspect_sticker,
 };
 use crate::container::{
-    FLAG_CLEAN_ALPHA, FLAG_HAS_AUDIO, FLAG_LOOP, FLAG_NEAR_LOSSLESS, ResolutionPreset,
+    FLAG_CLEAN_ALPHA, FLAG_HAS_AUDIO, FLAG_LOOP, FLAG_LOSSY, FLAG_LOSSY_AUDIO, FLAG_NEAR_LOSSLESS,
+    ResolutionPreset,
 };
 use crate::doctor::run_doctor;
+use crate::image_edit::{
+    TextOverlayOptions, TextPosition, crop_rgba, draw_text_overlay, fit_dimensions, parse_crop_arg,
+    parse_rgb_arg, resize_rgba_bilinear,
+};
 use crate::menu::run_interactive_menu;
 use crate::progress::{ProgressBar, format_bytes};
 use crate::viewer::view_sticker;
@@ -63,6 +68,23 @@ impl From<SceneArg> for SyntheticScene {
         match v {
             SceneArg::Grafico => SyntheticScene::Grafico,
             SceneArg::Video => SyntheticScene::Video,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum TextPosArg {
+    Top,
+    Center,
+    Bottom,
+}
+
+impl From<TextPosArg> for TextPosition {
+    fn from(v: TextPosArg) -> Self {
+        match v {
+            TextPosArg::Top => TextPosition::Top,
+            TextPosArg::Center => TextPosition::Center,
+            TextPosArg::Bottom => TextPosition::Bottom,
         }
     }
 }
@@ -128,6 +150,64 @@ pub enum Commands {
         /// Omite la pista de audio si existe.
         #[arg(long)]
         no_audio: bool,
+    },
+
+    /// Crea un sticker de imagen fija (.sllo) con lossy propio, recorte, texto y audio comprimido.
+    Image {
+        /// Ruta a la imagen de entrada (.jpg, .png, .webp, .bmp, etc.).
+        #[arg(short, long)]
+        input: PathBuf,
+        /// Archivo de salida `.sllo`.
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Lado máximo del sticker (`pequeno` 256, `tipico` 512, `grande` 1024).
+        #[arg(long, value_enum, default_value_t = PresetArg::Tipico)]
+        preset: PresetArg,
+        /// Recorte rectangular opcional en píxeles de la imagen original: `X,Y,W,H`.
+        #[arg(long)]
+        crop: Option<String>,
+        /// Texto opcional estilo sticker (admite `\n` para varias líneas).
+        #[arg(long)]
+        text: Option<String>,
+        /// Posición vertical del texto (`top`, `center`, `bottom`).
+        #[arg(long, value_enum, default_value_t = TextPosArg::Bottom)]
+        text_pos: TextPosArg,
+        /// Escala entera opcional de la fuente (`1..=12`).
+        #[arg(long)]
+        text_scale: Option<usize>,
+        /// Color del texto en formato `R,G,B`.
+        #[arg(long, default_value = "255,255,255")]
+        text_color: String,
+        /// Color del contorno del texto en formato `R,G,B`.
+        #[arg(long, default_value = "0,0,0")]
+        outline_color: String,
+        /// Calidad del modo lossy propio `YCoCg + DCT 8×8` (`4:4:4` si `q>=90`, `4:2:0` si `q<90`; `1..=100`).
+        #[arg(long, default_value_t = 70)]
+        quality: u8,
+        /// Guarda la imagen sin pérdida exacta (`ε=0`) en lugar de usar el modo lossy.
+        #[arg(long)]
+        lossless: bool,
+        /// Limpia RGB invisible en píxeles totalmente transparentes (`alpha == 0`).
+        #[arg(long)]
+        clean_alpha: bool,
+        /// Archivo de audio opcional (`.mp3`, `.wav`, `.ogg`, `.m4a`, `.mp4`, etc.).
+        #[arg(long)]
+        audio: Option<PathBuf>,
+        /// Segundo inicial del audio.
+        #[arg(long, default_value_t = 0.0)]
+        audio_start: f64,
+        /// Duración máxima del audio en segundos (`0.1..=60.0`).
+        #[arg(long, default_value_t = 5.0)]
+        audio_duration: f64,
+        /// Calidad de compresión de audio propia (`1..=100`, `100` = lossless exacto).
+        #[arg(long, default_value_t = 50)]
+        audio_quality: u8,
+        /// Frecuencia de muestreo del audio en Hz (`8000..=48000`).
+        #[arg(long, default_value_t = 16000)]
+        audio_rate: u32,
+        /// Mezcla el audio a mono (1 canal) para reducir aún más el peso.
+        #[arg(long)]
+        mono: bool,
     },
 
     /// Decodifica y verifica CRC32 de un archivo `.sllo`; opcionalmente exporta video con ffmpeg.
@@ -478,7 +558,19 @@ fn load_audio_via_ffmpeg(
     start_secs: f64,
     max_secs: f64,
 ) -> Option<AudioTrack> {
+    load_audio_track_via_ffmpeg(path, sample_rate, 2, start_secs, max_secs)
+}
+
+fn load_audio_track_via_ffmpeg(
+    path: &Path,
+    sample_rate: u32,
+    channels: u8,
+    start_secs: f64,
+    max_secs: f64,
+) -> Option<AudioTrack> {
+    let ch = channels.clamp(1, 2);
     let sr_str = sample_rate.to_string();
+    let ch_str = ch.to_string();
     let start_str = format!("{start_secs:.3}");
     let dur_str = format!("{max_secs:.3}");
 
@@ -495,7 +587,7 @@ fn load_audio_via_ffmpeg(
             "-t",
             &dur_str,
             "-ac",
-            "2",
+            &ch_str,
             "-ar",
             &sr_str,
             "-f",
@@ -507,7 +599,7 @@ fn load_audio_via_ffmpeg(
         .output()
         .ok()?;
 
-    if !output.status.success() || output.stdout.len() < 4 {
+    if !output.status.success() || output.stdout.len() < 2 * ch as usize {
         return None;
     }
 
@@ -517,15 +609,274 @@ fn load_audio_via_ffmpeg(
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
         .collect();
 
-    let even_len = samples.len() - (samples.len() % 2);
-    if even_len == 0 {
+    let aligned_len = samples.len() - (samples.len() % ch as usize);
+    if aligned_len == 0 {
         return None;
     }
     Some(AudioTrack {
         sample_rate,
-        channels: 2,
-        samples: samples[..even_len].to_vec(),
+        channels: ch,
+        samples: samples[..aligned_len].to_vec(),
     })
+}
+
+/// Obtiene dimensiones reales `(width, height)` de una imagen usando `ffprobe`.
+fn probe_image_dims(path: &Path) -> Result<(usize, usize), String> {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=s=x:p=0",
+        ])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("No se pudo ejecutar ffprobe para leer dimensiones: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "ffprobe no pudo leer {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first = text.lines().next().unwrap_or("").trim();
+    let mut parts = first.split('x');
+    let (Some(w_str), Some(h_str)) = (parts.next(), parts.next()) else {
+        return Err(format!("Dimensiones inesperadas devueltas por ffprobe: '{first}'"));
+    };
+    let w = w_str
+        .parse::<usize>()
+        .map_err(|_| format!("Ancho inválido en ffprobe: '{w_str}'"))?;
+    let h = h_str
+        .parse::<usize>()
+        .map_err(|_| format!("Alto inválido en ffprobe: '{h_str}'"))?;
+    if w == 0 || h == 0 {
+        return Err("La imagen de entrada tiene dimensiones inválidas".into());
+    }
+    Ok((w, h))
+}
+
+/// Decodifica una imagen a `RGBA8` usando `ffmpeg` como proceso externo aislado.
+fn load_image_rgba_via_ffmpeg(path: &Path) -> Result<(Vec<u8>, usize, usize), String> {
+    if !path.exists() {
+        return Err(format!("No existe la imagen de entrada: {}", path.display()));
+    }
+    let (w, h) = probe_image_dims(path)?;
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("Error ejecutando ffmpeg para leer imagen: {e}"))?;
+
+    if !output.status.success() {
+        return Err(format!(
+            "ffmpeg no pudo leer {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let expected = w
+        .checked_mul(h)
+        .and_then(|v| v.checked_mul(4))
+        .ok_or_else(|| "Imagen demasiado grande".to_string())?;
+    if output.stdout.len() < expected {
+        return Err(format!(
+            "Salida RGBA incompleta ({} bytes, esperados {expected})",
+            output.stdout.len()
+        ));
+    }
+    Ok((output.stdout[..expected].to_vec(), w, h))
+}
+
+/// Exporta una imagen fija `RGBA8` a `.png`, `.jpg`, `.webp` o `.bmp` usando `ffmpeg`.
+fn export_image_via_ffmpeg(
+    out_path: &Path,
+    width: u16,
+    height: u16,
+    rgba: &[u8],
+) -> Result<(), String> {
+    let size_str = format!("{width}x{height}");
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-s",
+            &size_str,
+            "-i",
+            "pipe:0",
+            "-frames:v",
+            "1",
+        ])
+        .arg(out_path)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("No se pudo ejecutar ffmpeg para exportar imagen: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(rgba)
+            .map_err(|e| format!("Error escribiendo imagen de salida: {e}"))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("Error esperando exportación de imagen: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "ffmpeg falló al exportar imagen: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+/// Crea un sticker `.sllo` de imagen fija con recorte, texto, lossy propio y audio comprimido.
+#[allow(clippy::too_many_arguments)]
+fn encode_image_command(
+    input_path: &Path,
+    output_path: &Path,
+    preset: PresetArg,
+    crop_spec: Option<&str>,
+    text: Option<&str>,
+    text_pos: TextPosArg,
+    text_scale: Option<usize>,
+    text_color_spec: &str,
+    outline_color_spec: &str,
+    quality: u8,
+    lossless: bool,
+    clean_alpha: bool,
+    audio_path: Option<&Path>,
+    audio_start: f64,
+    audio_duration: f64,
+    audio_quality: u8,
+    audio_rate: u32,
+    mono: bool,
+) -> Result<(), String> {
+    let t0 = Instant::now();
+    let (mut rgba, mut w, mut h) = load_image_rgba_via_ffmpeg(input_path)?;
+
+    if let Some(spec) = crop_spec {
+        let (cx, cy, cw, ch) = parse_crop_arg(spec)?;
+        rgba = crop_rgba(&rgba, w, h, cx, cy, cw, ch)?;
+        w = cw;
+        h = ch;
+    }
+
+    let (max_side, _) = preset.to_dims();
+    let (fit_w, fit_h) = fit_dimensions(w, h, max_side as usize);
+    if fit_w != w || fit_h != h {
+        rgba = resize_rgba_bilinear(&rgba, w, h, fit_w, fit_h);
+        w = fit_w;
+        h = fit_h;
+    }
+
+    if let Some(txt) = text {
+        let color = parse_rgb_arg(text_color_spec)?;
+        let outline_color = parse_rgb_arg(outline_color_spec)?;
+        draw_text_overlay(
+            &mut rgba,
+            w,
+            h,
+            &TextOverlayOptions {
+                text: txt.to_string(),
+                position: text_pos.into(),
+                scale: text_scale,
+                color,
+                outline_color,
+            },
+        );
+    }
+
+    let clamped_rate = audio_rate.clamp(8000, 48000);
+    let clamped_dur = audio_duration.clamp(0.1, 60.0);
+    let audio = match audio_path {
+        Some(ap) => {
+            if !ap.exists() {
+                return Err(format!("No existe el archivo de audio: {}", ap.display()));
+            }
+            let ch = if mono { 1 } else { 2 };
+            let loaded = load_audio_track_via_ffmpeg(
+                ap,
+                clamped_rate,
+                ch,
+                audio_start.max(0.0),
+                clamped_dur,
+            );
+            if loaded.is_none() {
+                return Err(format!(
+                    "No se pudo extraer audio válido de {} (revisa ffmpeg y el archivo)",
+                    ap.display()
+                ));
+            }
+            loaded
+        }
+        None => None,
+    };
+
+    let opts = ImageEncodeOptions {
+        lossy_quality: if lossless {
+            None
+        } else {
+            Some(quality.clamp(1, 100))
+        },
+        audio_quality: Some(audio_quality.clamp(1, 100)),
+        clean_alpha,
+        loop_playback: true,
+    };
+
+    let encoded = encode_image_sticker(&rgba, w as u16, h as u16, audio.as_ref(), &opts)?;
+    fs::write(output_path, &encoded)
+        .map_err(|e| format!("No se pudo escribir {}: {e}", output_path.display()))?;
+
+    let raw_img_bytes = (w * h * 4) as u64;
+    let raw_audio_bytes = audio
+        .as_ref()
+        .map(|a| (a.samples.len() * 2) as u64)
+        .unwrap_or(0);
+    let info = inspect_sticker(&encoded)?;
+    let mode_label = match opts.lossy_quality {
+        Some(q) if (info.header.flags & crate::container::FLAG_LOSSY) != 0 => {
+            format!("lossy q={q}")
+        }
+        Some(q) => format!("lossless (auto desde q={q})"),
+        None => "lossless".into(),
+    };
+    let audio_label = match &audio {
+        Some(a) => format!(
+            "{}ch {}Hz q={}",
+            a.channels,
+            a.sample_rate,
+            audio_quality.clamp(1, 100)
+        ),
+        None => "sin audio".into(),
+    };
+
+    println!(
+        "Listo: {} ({}x{}, {}, ratio vs RAW {:.2}x, {}, audio: {}, {:.0} ms)",
+        output_path.display(),
+        w,
+        h,
+        format_bytes(encoded.len() as u64),
+        (raw_img_bytes + raw_audio_bytes) as f64 / encoded.len().max(1) as f64,
+        mode_label,
+        audio_label,
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(())
 }
 
 fn export_video_via_ffmpeg(
@@ -658,9 +1009,15 @@ pub fn print_sticker_info(path: &Path) -> Result<(), String> {
         flags.push("loop");
     }
     if (h.flags & FLAG_HAS_AUDIO) != 0 {
-        flags.push("audio");
+        if (h.flags & FLAG_LOSSY_AUDIO) != 0 {
+            flags.push("audio-lossy");
+        } else {
+            flags.push("audio");
+        }
     }
-    if (h.flags & FLAG_NEAR_LOSSLESS) != 0 {
+    if (h.flags & FLAG_LOSSY) != 0 {
+        flags.push("lossy");
+    } else if (h.flags & FLAG_NEAR_LOSSLESS) != 0 {
         flags.push("near-lossless");
     } else {
         flags.push("lossless");
@@ -770,6 +1127,46 @@ pub fn run_cli() -> Result<(), String> {
             }
         }
 
+        Commands::Image {
+            input,
+            output,
+            preset,
+            crop,
+            text,
+            text_pos,
+            text_scale,
+            text_color,
+            outline_color,
+            quality,
+            lossless,
+            clean_alpha,
+            audio,
+            audio_start,
+            audio_duration,
+            audio_quality,
+            audio_rate,
+            mono,
+        } => encode_image_command(
+            &input,
+            &output,
+            preset,
+            crop.as_deref(),
+            text.as_deref(),
+            text_pos,
+            text_scale,
+            &text_color,
+            &outline_color,
+            quality,
+            lossless,
+            clean_alpha,
+            audio.as_deref(),
+            audio_start,
+            audio_duration,
+            audio_quality,
+            audio_rate,
+            mono,
+        ),
+
         Commands::Decode { input, output } => {
             let bytes = fs::read(&input)
                 .map_err(|e| format!("No se pudo leer {}: {e}", input.display()))?;
@@ -795,16 +1192,32 @@ pub fn run_cli() -> Result<(), String> {
             );
 
             if let Some(out_path) = output {
-                export_video_via_ffmpeg(
-                    &out_path,
-                    decoded.header.width,
-                    decoded.header.height,
-                    decoded.header.fps_num,
-                    decoded.header.fps_den,
-                    &decoded.frames,
-                    decoded.audio.as_ref(),
-                )?;
-                println!("Exportado video de inspección en {}", out_path.display());
+                let ext = out_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let is_img = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp");
+                if decoded.frames.len() == 1 && is_img {
+                    export_image_via_ffmpeg(
+                        &out_path,
+                        decoded.header.width,
+                        decoded.header.height,
+                        &decoded.frames[0],
+                    )?;
+                    println!("Exportada imagen de inspección en {}", out_path.display());
+                } else {
+                    export_video_via_ffmpeg(
+                        &out_path,
+                        decoded.header.width,
+                        decoded.header.height,
+                        decoded.header.fps_num,
+                        decoded.header.fps_den,
+                        &decoded.frames,
+                        decoded.audio.as_ref(),
+                    )?;
+                    println!("Exportado video de inspección en {}", out_path.display());
+                }
             }
             Ok(())
         }

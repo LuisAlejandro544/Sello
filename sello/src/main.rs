@@ -10,12 +10,14 @@
 //! - `doctor`: diagnóstico de dispositivo, arquitectura (32/64 bits), Termux y FFmpeg.
 //! - `viewer`: visor nativo ANSI TrueColor de medios bloques (`▀`) en streaming.
 //! - `menu`: interfaz interactiva de consola para elegir videos de la galería en Termux.
+//! - `image_edit`: recorte, escalado proporcional y texto bitmap para stickers de imagen.
 
 use sello::{codec, container, entropy, math};
 
 mod bench;
 mod cli;
 mod doctor;
+mod image_edit;
 mod menu;
 mod progress;
 mod viewer;

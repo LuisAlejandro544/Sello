@@ -1,6 +1,6 @@
 {
-  "name": "Hello World",
-  "description": "Una aplicación sencilla que muestra Hello World.",
+  "name": "Sello Studio",
+  "description": "Crea, comprime e inspecciona stickers .sllo con texto directamente en tu teléfono o PC usando Rust y WebAssembly 100% local.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

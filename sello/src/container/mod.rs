@@ -23,6 +23,10 @@ pub const FLAG_LOOP: u16 = 1 << 0;
 pub const FLAG_HAS_AUDIO: u16 = 1 << 1;
 pub const FLAG_NEAR_LOSSLESS: u16 = 1 << 2;
 pub const FLAG_CLEAN_ALPHA: u16 = 1 << 3;
+/// Imagen o video codificado con el modo lossy propio en enteros (`YCoCg-R + DCT 8×8`, compatible con `WHT`).
+pub const FLAG_LOSSY: u16 = 1 << 4;
+/// Pista de audio comprimida con cuantización LPC de lazo cerrado propia.
+pub const FLAG_LOSSY_AUDIO: u16 = 1 << 5;
 
 /// Perfiles estándar de resolución para stickers animados.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

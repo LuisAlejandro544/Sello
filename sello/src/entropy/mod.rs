@@ -81,6 +81,30 @@ pub fn compress_bytes(input: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Variante ligera para `extra_bits` de coeficientes AC (signo + magnitud sin alinear).
+///
+/// Evita ejecutar cadenas hash `LZ-Sello` o `LZ+rANS` sobre bits pseudoaleatorios;
+/// solo prueba `rANS` cuando el bloque supera `256` bytes y conserva `Raw` si no mejora.
+/// El formato es 100 % compatible con `decompress_bytes`.
+pub fn compress_extra_bits(input: &[u8]) -> Vec<u8> {
+    let mut best_mode = ByteCodecMode::Raw;
+    let mut best_payload: Option<Vec<u8>> = None;
+
+    if input.len() >= 256 {
+        let rans_out = rans::encode(input);
+        if rans_out.len() < input.len() {
+            best_mode = ByteCodecMode::Rans;
+            best_payload = Some(rans_out);
+        }
+    }
+
+    let payload = best_payload.as_deref().unwrap_or(input);
+    let mut out = Vec::with_capacity(1 + payload.len());
+    out.push(best_mode as u8);
+    out.extend_from_slice(payload);
+    out
+}
+
 /// Descomprime un bloque generado por `compress_bytes`.
 pub fn decompress_bytes(data: &[u8]) -> Result<Vec<u8>, String> {
     if data.is_empty() {

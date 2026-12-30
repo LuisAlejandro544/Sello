@@ -5,8 +5,8 @@ Cualquier agente de IA que trabaje en este repositorio debe seguir estas reglas 
 ---
 
 ## 1. Prioridades y alcance
-- **Prioridad actual:** desarrollar la **app Android `.APK`** (ver `ROADMAP.md`) apoyada en el núcleo Rust existente (`sello/`) compilado como librería nativa `.so` (`arm64-v8a` y `armeabi-v7a`).
-- **Respetar el frontend web:** no modificar `src/App.tsx`, `index.html`, `package.json` ni la plantilla web (`Hello World`) salvo que el usuario lo pida explícitamente.
+- **Prioridad actual:** mantener sincronizados la **app Android `.APK`** (ver `ROADMAP.md`) y la **PWA WebAssembly `Sello Studio`** (`src/` + `sello-wasm/`, 100% local en navegador), ambas apoyadas en el núcleo Rust existente (`sello/`).
+- **Respetar el diseño web ya creado:** no cambiar el diseño, iconos ni lógica funcional de `src/`, `index.html` ni `package.json` salvo que el usuario lo pida explícitamente.
 - **No cambiar diseño, iconos ni lógica funcional existente** si no es necesario para la tarea pedida.
 - **No inspeccionar archivos innecesarios:** leer únicamente los archivos implicados en el cambio solicitado.
 

@@ -12,9 +12,16 @@ use crate::container::header::{HEADER_SIZE, SelloHeader};
 use crate::container::index::{IndexEntry, deserialize_index};
 use crate::container::io::{CHUNK_HEADER_SIZE, ChunkType, read_chunk};
 use crate::entropy::{decompress_bytes, decompress_i16_plane, decompress_i32_audio};
-use crate::math::audio_lpc::{decode_audio_channel, mid_side_to_stereo};
+use crate::math::audio_lpc::{
+    decode_audio_channel, decode_audio_channel_lossy, mid_side_to_stereo,
+};
 use crate::math::color::{
     direct_planes_to_rgba, rgb_to_ycocg_r, ycocg_planes_to_rgba, ycocg_r_to_rgb,
+};
+use crate::math::lossy::{
+    ChromaMode, LOSSY_BLOCK, decode_ac_rle_eob, decode_ac_rle_eob_ctx_rans, decode_lossy_dct,
+    decode_lossy_dct_v2, decode_lossy_dct_v3, decode_lossy_ycocg_420, lossy_plane_coeff_count,
+    unpack_alpha_1bit,
 };
 use crate::math::motion::{
     BLOCK_SIZE, BlockMode, build_motion_prediction_into, deserialize_block_modes,
@@ -111,6 +118,264 @@ fn decode_keyframe(payload: &[u8], width: usize, height: usize, epsilon: u8) -> 
                 *plane = decode_plane_adaptive(&filters, &residuals, width, height, epsilon, 0, 255)?;
             }
             Ok(direct_planes_to_rgba(&planes))
+        }
+        // Submodo 3: Lossy propio YCoCg 4:2:0 + WHT 8x8 + alpha exacto opcional
+        3 => {
+            if payload.len() < 3 {
+                return Err("Cabecera truncada en keyframe lossy (submodo 3)".into());
+            }
+            let quality = payload[1];
+            let alpha_mode = payload[2];
+            if quality == 0 || quality > 100 {
+                return Err(format!("Calidad lossy inválida en submodo 3: {quality}"));
+            }
+            if alpha_mode > 1 {
+                return Err(format!("Modo alpha inválido en submodo 3: {alpha_mode}"));
+            }
+            pos = 3;
+
+            let alpha_plane = if alpha_mode == 1 {
+                let comp_filters = read_len_prefixed(payload, &mut pos)?;
+                let comp_res = read_len_prefixed(payload, &mut pos)?;
+                let filters = decompress_bytes(comp_filters)?;
+                let residuals = decompress_i16_plane(comp_res, pixel_count)?;
+                Some(decode_plane_adaptive(
+                    &filters, &residuals, width, height, 0, 0, 255,
+                )?)
+            } else {
+                None
+            };
+
+            let y_expected = lossy_plane_coeff_count(width, height);
+            let cw = width.div_ceil(2);
+            let ch = height.div_ceil(2);
+            let c_expected = lossy_plane_coeff_count(cw, ch);
+
+            let comp_y = read_len_prefixed(payload, &mut pos)?;
+            let comp_co = read_len_prefixed(payload, &mut pos)?;
+            let comp_cg = read_len_prefixed(payload, &mut pos)?;
+
+            let y_coeffs = decompress_i16_plane(comp_y, y_expected)?;
+            let co_coeffs = decompress_i16_plane(comp_co, c_expected)?;
+            let cg_coeffs = decompress_i16_plane(comp_cg, c_expected)?;
+
+            decode_lossy_ycocg_420(
+                &y_coeffs,
+                &co_coeffs,
+                &cg_coeffs,
+                alpha_plane.as_deref(),
+                width,
+                height,
+                quality,
+            )
+        }
+        // Submodo 4: Lossy propio YCoCg + DCT 8x8 perceptual (4:2:0 o 4:4:4) con DC/AC separados
+        4 => {
+            if payload.len() < 4 {
+                return Err("Cabecera truncada en keyframe lossy DCT (submodo 4)".into());
+            }
+            let quality = payload[1];
+            let alpha_mode = payload[2];
+            let chroma = ChromaMode::from_u8(payload[3])?;
+            if quality == 0 || quality > 100 {
+                return Err(format!("Calidad lossy inválida en submodo 4: {quality}"));
+            }
+            if alpha_mode > 1 {
+                return Err(format!("Modo alpha inválido en submodo 4: {alpha_mode}"));
+            }
+            pos = 4;
+
+            let alpha_plane = if alpha_mode == 1 {
+                let comp_filters = read_len_prefixed(payload, &mut pos)?;
+                let comp_res = read_len_prefixed(payload, &mut pos)?;
+                let filters = decompress_bytes(comp_filters)?;
+                let residuals = decompress_i16_plane(comp_res, pixel_count)?;
+                Some(decode_plane_adaptive(
+                    &filters, &residuals, width, height, 0, 0, 255,
+                )?)
+            } else {
+                None
+            };
+
+            let y_blocks = width.div_ceil(LOSSY_BLOCK) * height.div_ceil(LOSSY_BLOCK);
+            let c_blocks = match chroma {
+                ChromaMode::Sub420 => {
+                    width.div_ceil(2).div_ceil(LOSSY_BLOCK)
+                        * height.div_ceil(2).div_ceil(LOSSY_BLOCK)
+                }
+                ChromaMode::Full444 => y_blocks,
+            };
+
+            let mut planes = Vec::with_capacity(3);
+            for num_blocks in [y_blocks, c_blocks, c_blocks] {
+                let comp_dc = read_len_prefixed(payload, &mut pos)?;
+                let comp_ac = read_len_prefixed(payload, &mut pos)?;
+                let mut coeffs = decompress_i16_plane(comp_dc, num_blocks)?;
+                let ac = decompress_i16_plane(comp_ac, num_blocks * 63)?;
+                coeffs.extend_from_slice(&ac);
+                planes.push(coeffs);
+            }
+
+            decode_lossy_dct(
+                &planes[0],
+                &planes[1],
+                &planes[2],
+                alpha_plane.as_deref(),
+                width,
+                height,
+                quality,
+                chroma,
+            )
+        }
+        // Submodo 5: Lossy propio YCoCg-R + DCT 8x8 v2 (sin doble redondeo, DC 2D MED, AC EOB+RLE)
+        5 => {
+            if payload.len() < 4 {
+                return Err("Cabecera truncada en keyframe lossy DCT v2 (submodo 5)".into());
+            }
+            let quality = payload[1];
+            let alpha_mode = payload[2];
+            let chroma = ChromaMode::from_u8(payload[3])?;
+            if quality == 0 || quality > 100 {
+                return Err(format!("Calidad lossy inválida en submodo 5: {quality}"));
+            }
+            if alpha_mode > 1 {
+                return Err(format!("Modo alpha inválido en submodo 5: {alpha_mode}"));
+            }
+            pos = 4;
+
+            let alpha_plane = if alpha_mode == 1 {
+                let comp_filters = read_len_prefixed(payload, &mut pos)?;
+                let comp_res = read_len_prefixed(payload, &mut pos)?;
+                let filters = decompress_bytes(comp_filters)?;
+                let residuals = decompress_i16_plane(comp_res, pixel_count)?;
+                Some(decode_plane_adaptive(
+                    &filters, &residuals, width, height, 0, 0, 255,
+                )?)
+            } else {
+                None
+            };
+
+            let y_blocks = width.div_ceil(LOSSY_BLOCK) * height.div_ceil(LOSSY_BLOCK);
+            let c_blocks = match chroma {
+                ChromaMode::Sub420 => {
+                    width.div_ceil(2).div_ceil(LOSSY_BLOCK)
+                        * height.div_ceil(2).div_ceil(LOSSY_BLOCK)
+                }
+                ChromaMode::Full444 => y_blocks,
+            };
+
+            let mut dc_planes = Vec::with_capacity(3);
+            let mut ac_planes = Vec::with_capacity(3);
+            for num_blocks in [y_blocks, c_blocks, c_blocks] {
+                let comp_dc = read_len_prefixed(payload, &mut pos)?;
+                let comp_tokens = read_len_prefixed(payload, &mut pos)?;
+                let comp_bits = read_len_prefixed(payload, &mut pos)?;
+                let dc = decompress_i16_plane(comp_dc, num_blocks)?;
+                let tokens = decompress_bytes(comp_tokens)?;
+                let extra_bits = decompress_bytes(comp_bits)?;
+                let ac = decode_ac_rle_eob(&tokens, &extra_bits, num_blocks)?;
+                dc_planes.push(dc);
+                ac_planes.push(ac);
+            }
+
+            decode_lossy_dct_v2(
+                &dc_planes[0],
+                &ac_planes[0],
+                &dc_planes[1],
+                &ac_planes[1],
+                &dc_planes[2],
+                &ac_planes[2],
+                alpha_plane.as_deref(),
+                width,
+                height,
+                quality,
+                chroma,
+            )
+        }
+        // Submodo 6: Lossy propio YCoCg-R + DCT 8x8 v3 (escala Co/Cg real, rANS ctx AC, alpha 1-bit)
+        6 => {
+            if payload.len() < 4 {
+                return Err("Cabecera truncada en keyframe lossy DCT v3 (submodo 6)".into());
+            }
+            let quality = payload[1];
+            let alpha_mode = payload[2];
+            let chroma = ChromaMode::from_u8(payload[3])?;
+            if quality == 0 || quality > 100 {
+                return Err(format!("Calidad lossy inválida en submodo 6: {quality}"));
+            }
+            if alpha_mode > 2 {
+                return Err(format!("Modo alpha inválido en submodo 6: {alpha_mode}"));
+            }
+            pos = 4;
+
+            let alpha_plane = match alpha_mode {
+                0 => None,
+                1 => {
+                    let comp_filters = read_len_prefixed(payload, &mut pos)?;
+                    let comp_res = read_len_prefixed(payload, &mut pos)?;
+                    let filters = decompress_bytes(comp_filters)?;
+                    let residuals = decompress_i16_plane(comp_res, pixel_count)?;
+                    Some(decode_plane_adaptive(
+                        &filters, &residuals, width, height, 0, 0, 255,
+                    )?)
+                }
+                2 => {
+                    let comp_alpha = read_len_prefixed(payload, &mut pos)?;
+                    let packed = decompress_bytes(comp_alpha)?;
+                    Some(unpack_alpha_1bit(&packed, pixel_count)?)
+                }
+                _ => unreachable!(),
+            };
+
+            let y_blocks = width.div_ceil(LOSSY_BLOCK) * height.div_ceil(LOSSY_BLOCK);
+            let c_blocks = match chroma {
+                ChromaMode::Sub420 => {
+                    width.div_ceil(2).div_ceil(LOSSY_BLOCK)
+                        * height.div_ceil(2).div_ceil(LOSSY_BLOCK)
+                }
+                ChromaMode::Full444 => y_blocks,
+            };
+
+            let mut dc_planes = Vec::with_capacity(3);
+            let mut ac_planes = Vec::with_capacity(3);
+            for num_blocks in [y_blocks, c_blocks, c_blocks] {
+                let comp_dc = read_len_prefixed(payload, &mut pos)?;
+                let comp_tokens = read_len_prefixed(payload, &mut pos)?;
+                let comp_bits = read_len_prefixed(payload, &mut pos)?;
+                if comp_tokens.is_empty() {
+                    return Err("Bloque de tokens AC vacío en submodo 6".into());
+                }
+                let dc = decompress_i16_plane(comp_dc, num_blocks)?;
+                let extra_bits = decompress_bytes(comp_bits)?;
+                let ac = match comp_tokens[0] {
+                    0 => {
+                        let tokens = decompress_bytes(&comp_tokens[1..])?;
+                        decode_ac_rle_eob(&tokens, &extra_bits, num_blocks)?
+                    }
+                    1 => decode_ac_rle_eob_ctx_rans(&comp_tokens[1..], &extra_bits, num_blocks)?,
+                    tag => {
+                        return Err(format!(
+                            "Modo de compresión de tokens AC desconocido en submodo 6: {tag}"
+                        ));
+                    }
+                };
+                dc_planes.push(dc);
+                ac_planes.push(ac);
+            }
+
+            decode_lossy_dct_v3(
+                &dc_planes[0],
+                &ac_planes[0],
+                &dc_planes[1],
+                &ac_planes[1],
+                &dc_planes[2],
+                &ac_planes[2],
+                alpha_plane.as_deref(),
+                width,
+                height,
+                quality,
+                chroma,
+            )
         }
         _ => Err(format!("Submodo de keyframe desconocido: {submode}")),
     }
@@ -309,34 +574,59 @@ fn decode_audio_chunk(channels: u8, payload: &[u8]) -> Result<Vec<i16>, String> 
     let frames = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
     let mut pos = 4usize;
 
-    if channels == 1 {
-        let order = payload[pos];
-        pos += 1;
-        let comp = read_len_prefixed(payload, &mut pos)?;
-        let res = decompress_i32_audio(comp, frames)?;
-        let samples = decode_audio_channel(order, &res)?;
-        Ok(samples.into_iter().map(|s| s as i16).collect())
-    } else {
-        let ord_m = payload[pos];
-        pos += 1;
-        let comp_m = read_len_prefixed(payload, &mut pos)?;
-        if pos >= payload.len() {
-            return Err("Canal lateral de audio truncado".into());
-        }
-        let ord_s = payload[pos];
-        pos += 1;
-        let comp_s = read_len_prefixed(payload, &mut pos)?;
+    let read_channel_samples =
+        |buf: &[u8], cursor: &mut usize| -> Result<(bool, Vec<i32>), String> {
+            if *cursor >= buf.len() {
+                return Err("Cabecera de canal de audio truncada".into());
+            }
+            let tag = buf[*cursor];
+            *cursor += 1;
+            let is_lossy = (tag & 0x80) != 0;
+            let order = tag & 0x7F;
+            if is_lossy {
+                if *cursor + 2 > buf.len() {
+                    return Err("Paso de cuantización de audio truncado".into());
+                }
+                let q_step = u16::from_le_bytes([buf[*cursor], buf[*cursor + 1]]) as i32;
+                *cursor += 2;
+                let comp = read_len_prefixed(buf, cursor)?;
+                let q_res = decompress_i32_audio(comp, frames)?;
+                Ok((true, decode_audio_channel_lossy(order, &q_res, q_step)?))
+            } else {
+                let comp = read_len_prefixed(buf, cursor)?;
+                let res = decompress_i32_audio(comp, frames)?;
+                Ok((false, decode_audio_channel(order, &res)?))
+            }
+        };
 
-        let res_m = decompress_i32_audio(comp_m, frames)?;
-        let res_s = decompress_i32_audio(comp_s, frames)?;
-        let mid = decode_audio_channel(ord_m, &res_m)?;
-        let side = decode_audio_channel(ord_s, &res_s)?;
+    if channels == 1 {
+        let (is_lossy, samples) = read_channel_samples(payload, &mut pos)?;
+        if is_lossy {
+            Ok(samples
+                .into_iter()
+                .map(|s| s.clamp(i16::MIN as i32, i16::MAX as i32) as i16)
+                .collect())
+        } else {
+            Ok(samples.into_iter().map(|s| s as i16).collect())
+        }
+    } else {
+        let (lossy_m, mid) = read_channel_samples(payload, &mut pos)?;
+        let (lossy_s, side) = read_channel_samples(payload, &mut pos)?;
+        let any_lossy = lossy_m || lossy_s;
 
         let mut out = Vec::with_capacity(frames * 2);
         for i in 0..frames {
-            let (l, r) = mid_side_to_stereo(mid[i], side[i]);
-            out.push(l);
-            out.push(r);
+            if any_lossy {
+                // Evita desbordamiento con wrap-around en audio cuantizado.
+                let r = (mid[i] - (side[i] >> 1)).clamp(i16::MIN as i32, i16::MAX as i32);
+                let l = (r + side[i]).clamp(i16::MIN as i32, i16::MAX as i32);
+                out.push(l as i16);
+                out.push(r as i16);
+            } else {
+                let (l, r) = mid_side_to_stereo(mid[i], side[i]);
+                out.push(l);
+                out.push(r);
+            }
         }
         Ok(out)
     }

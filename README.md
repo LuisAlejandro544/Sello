@@ -2,7 +2,7 @@
 
 Formato binario propio de **stickers animados con audio**, diseñado desde cero en **Rust 1.101.0** (edición `2024`) con aritmética 100 % entera, compresión sin pérdida (`lossless`) y casi sin pérdida acotada (`near-lossless`), hasta **60 FPS** y **60 segundos**, pensado para reproducción instantánea en dispositivos de gama baja de **32 y 64 bits**.
 
-> **Estado actual:** El núcleo CLI funciona en Linux y Termux, y ya está añadida la app Android **Sello Studio** (`android/`, Kotlin `2.5.0`, AGP `9.5.3`, Gradle `9.6.0`, Compose BOM `2026.11.01`, `arm64-v8a` y `armeabi-v7a`) con **Arena de Benchmarks real** (WebP lossless `libwebp v1.6.0`, APNG, GIF, H.264 y VP9). Se compila manualmente desde GitHub Actions (**`Sello Android APK (Manual)`**) como **artefacto de prueba** (sin publicarla en Releases).
+> **Estado actual:** El núcleo CLI funciona en Linux y Termux; la app Android **Sello Studio** (`android/`, `arm64-v8a` y `armeabi-v7a`) se compila manualmente desde GitHub Actions; y la **PWA WebAssembly `Sello Studio`** (`src/` + `sello-wasm/`, `public/wasm/sello_wasm.wasm` de `166 KB`) permite probar, crear, guardar e inspeccionar stickers de **imagen con texto** `.sllo` **100% local en teléfono o PC** (sin Cloudflare Workers ni servidor).
 
 ---
 
@@ -15,7 +15,9 @@ Formato binario propio de **stickers animados con audio**, diseñado desde cero 
   - Detección automática de FPS de origen (`clamp_target_fps` + `ffprobe` / `MediaExtractor`) para no duplicar videos de `30 fps` a `60 fps`.
   - Cuantización de lazo cerrado para `near-lossless` (`|x - x̂| <= ε`, sin deriva).
   - Entropía híbrida automática: `Raw`, `RLE0 + Golomb-Rice`, `LZ-Sello` (64 KiB, cadena hash corta + copia en bloque) y `rANS` de 32 bits (`M = 4096`, sin divisiones mediante recíproco entero).
-  - Códec de audio estéreo/mono PCM16 propio: lifting `Mid/Side` exacto + predictor lineal entero (`0..=3`), codificado bajo demanda en streaming.
+  - **Modo `lossy` propio para imágenes (`YCoCg-R + DCT 8×8 v3`, `submodo 6`):** transformada entera exacta sin doble redondeo, **cuantización `Co`/`Cg` ajustada al doble rango real de `YCoCg-R`**, *dead-zone* suavizada, `4:4:4` en `q>=90` / `4:2:0` en `q<90`, predicción `DC` 2D (`MED`), **`AC` zigzag `EOB`/`ZRL`/`(run, cat)` con `rANS` multicontexto (4 bandas)**, **`extra_bits` ligero**, **alpha binario `1 bit`** y ***edge padding* automático** en transparencia. En *El Grito* (`512×512`): `q=45` (`15.93 KB`, `32.97 dB`, `10.5 ms` enc / `7.7 ms` dec) empata a `WebP q=45` (`15.94 KB`, `33.03 dB`) y supera a `JPEG q=15` (`16.42 KB`, `32.64 dB`); `q=85` (`44.98 KB`, `36.03 dB`) baja `-13.2%` y sube `+0.62 dB` frente a `submodo 5`.
+  - Códec de audio estéreo/mono PCM16 propio: lifting `Mid/Side` exacto + predictor lineal entero (`0..=3`) + **modo lossy cuantizado en lazo cerrado** (`--audio-quality 1..=99`), codificado bajo demanda en streaming.
+  - Edición básica en CLI para stickers de imagen (`image_edit.rs`): recorte rectangular, escalado proporcional bilineal entero y texto bitmap `5×7` con contorno.
 - **Streaming con doble buffer y RAM mínima:** reutiliza buffers internos (`prev_recon`, `recon_buf`, `pred_buf`, `payload_buf`) sin clonar fotogramas por iteración (`next_event_ref()`).
 - **Contenedor verificable:** cabecera fija de 48 bytes (`SELLO\0\x01\0`), chunks independientes e índice temporal `IDX1`, todo protegido con **IEEE CRC32**.
 - **Dependencias permisivas:** únicamente `clap` y `crc32fast` (`MIT OR Apache-2.0`). `ffmpeg` solo se usa como proceso externo opcional para leer/exportar videos y ejecutar comparativas.
@@ -51,10 +53,13 @@ sello doctor
 # Codificar video real en streaming (RAM mínima + progreso en vivo)
 sello encode -i video.mp4 -o Stickers/salida.sllo --preset tipico --fps 30 --duration 5 --gop 30
 
+# Crear sticker de imagen con lossy propio, recorte, texto y audio comprimido
+sello image -i foto.jpg -o Stickers/meme.sllo --crop 0,0,720,720 --text "HOLA MUNDO" --quality 65 --audio sonido.mp3 --audio-duration 4 --audio-quality 45 --mono
+
 # Inspeccionar cabecera, keyframes, audio y CRC32
 sello info Stickers/salida.sllo
 
-# Decodificar y exportar vista previa MP4 reproducible con audio
+# Decodificar y exportar vista previa (video .mp4 o imagen .png/.jpg/.webp)
 sello decode -i Stickers/salida.sllo -o Stickers/vista.mp4
 
 # Comparar contra WebP lossless, APNG, GIF, WebM VP9 lossless y MP4 H.264 RGB
@@ -92,4 +97,4 @@ cargo clean --manifest-path sello/Cargo.toml
 Código del crate `sello`: **`MIT OR Apache-2.0`**.
 Dependencias: `clap` (`4.6`, `MIT OR Apache-2.0`) y `crc32fast` (`1.5`, `MIT OR Apache-2.0`).
 
-> La plantilla web raíz (`src/`, `index.html`, `package.json`) permanece intencionalmente como un **Hello World**.
+> La app web raíz (`src/`, `sello-wasm/`, `public/wasm/sello_wasm.wasm`) es la **PWA local-first Sello Studio** con pantallas de Inicio, Estudio de imagen con texto, Biblioteca `IndexedDB` y SDK web descargable.

@@ -9,7 +9,7 @@ pub use decoder::{
     BorrowedStreamEvent, StreamEvent, StreamingDecoder, decode_sticker, decode_sticker_streaming,
     inspect_sticker,
 };
-pub use encoder::{StreamEncoder, clamp_target_fps, encode_sticker};
+pub use encoder::{StreamEncoder, clamp_target_fps, encode_image_sticker, encode_sticker};
 pub use quality::{QualityReport, compare_audio_pcm16, compare_frames_rgba};
 
 use crate::container::header::SelloHeader;
@@ -36,7 +36,7 @@ pub struct StickerInput {
     pub audio: Option<AudioTrack>,
 }
 
-/// Opciones de codificación del formato Sello.
+/// Opciones de codificación del formato Sello (compatibles v1).
 #[derive(Debug, Clone)]
 pub struct EncodeOptions {
     /// `0` = sin pérdida bit a bit (`lossless`). `1..=8` = `near-lossless` acotado.
@@ -54,6 +54,32 @@ impl Default for EncodeOptions {
         Self {
             epsilon: 0,
             gop_size: 30,
+            clean_alpha: false,
+            loop_playback: true,
+        }
+    }
+}
+
+/// Opciones para codificar un sticker de imagen fija (1 fotograma) con audio opcional.
+#[derive(Debug, Clone)]
+pub struct ImageEncodeOptions {
+    /// Si es `Some(q)` (`1..=100`), usa el modo lossy propio `YCoCg-R + DCT 8×8 v3` (`submodo 6`).
+    /// Si es `None`, codifica la imagen en lossless exacto (`ε=0`).
+    pub lossy_quality: Option<u8>,
+    /// Si es `Some(q)` (`1..=100`), comprime el audio con LPC de lazo cerrado cuantizado.
+    /// `None` o `Some(100)` guarda audio lossless bit a bit.
+    pub audio_quality: Option<u8>,
+    /// Limpia RGB invisible cuando `alpha == 0`.
+    pub clean_alpha: bool,
+    /// Marca el archivo para bucle continuo.
+    pub loop_playback: bool,
+}
+
+impl Default for ImageEncodeOptions {
+    fn default() -> Self {
+        Self {
+            lossy_quality: Some(70),
+            audio_quality: Some(50),
             clean_alpha: false,
             loop_playback: true,
         }
