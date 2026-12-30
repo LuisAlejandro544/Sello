@@ -3,7 +3,7 @@
 Si eres un asistente de IA retomando este proyecto, lee estos archivos en orden mínimo necesario:
 
 1. **[`AI_CONTEXT.md`](AI_CONTEXT.md)** — Qué es Sello, restricciones del usuario, estado verificado, benchmarks reales y bugs conocidos.
-2. **[`AGENTS.md`](AGENTS.md)** — Reglas obligatorias (Rust 1.101.0, `cargo clean`, sin WebP/GPL en el núcleo, CI manual, Kotlin/NDK sin fallbacks, Hello World web intacto).
+2. **[`AGENTS.md`](AGENTS.md)** — Reglas obligatorias (Rust 1.101.0, `cargo clean`, sin WebP/GPL en el núcleo, CI manual, Kotlin/NDK sin fallbacks, diseño web `src/` intacto).
 3. **[`ROADMAP.md`](ROADMAP.md)** — Qué hacer ahora (**Prioridad #1: App Android `.APK` para probar `.sllo`**).
 4. **[`STRUCTURE.md`](STRUCTURE.md)** — Mapa exacto de archivos para abrir solo lo necesario.
 5. **[`OBJETIVOS.md`](OBJETIVOS.md)** — Especificación binaria y matemática detallada del contenedor `.sllo` (leer solo si vas a modificar el códec).

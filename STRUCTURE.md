@@ -9,10 +9,10 @@
 │       ├── rust.yml              # GitHub Actions manual (workflow_dispatch): CLI Termux/Android ARM64/ARMv7 y Linux x86_64
 │       ├── android-apk.yml       # GitHub Actions manual (workflow_dispatch): libsello_jni.so + libwebp v1.6.0 + APK Sello Studio
 │       └── wasm.yml              # GitHub Actions manual (workflow_dispatch): compila sello_wasm.wasm (wasm32-unknown-unknown)
-├── sello-wasm/                   # Crate Rust cdylib aislado: puente C-ABI WebAssembly sin dependencias extra (166 KB release)
+├── sello-wasm/                   # Crate Rust cdylib aislado: puente C-ABI WebAssembly sin dependencias extra (204.2 KB release)
 │   ├── Cargo.toml                # Dependencia única: sello (MIT OR Apache-2.0, lto=true, panic=abort)
 │   └── src/
-│       └── lib.rs                # Exporta encode/decode/inspect/compare RGBA (PSNR aware de alpha) sin WASI ni JS glue
+│       └── lib.rs                # Exporta encode (submodo 7)/decode/inspect/compare RGBA (PSNR aware de alpha) sin WASI ni JS glue
 ├── sello-jni/                    # Crate Rust cdylib aislado: puente JNI 0.22.5 + APNG/GIF para Arena de Benchmarks
 │   ├── Cargo.toml                # Dependencias permisivas: sello, jni 0.22.5, png 0.18.1, gif 0.14.2
 │   └── src/
@@ -54,7 +54,8 @@
 │       ├── math/                 # Matemática 100 % entera (sin punto flotante, determinista en 32/64 bits)
 │       │   ├── mod.rs            # Exportación de primitivas matemáticas
 │       │   ├── color.rs          # Transformada reversible YCoCg-R, planos RGBA directos y limpieza de RGB con alpha=0
-│       │   ├── lossy.rs        # Lossy propio entero: DCT 8x8 v3 (submodo 6: escala Co/Cg YCoCg-R, ctx AC, alpha 1-bit, edge padding; compat. 3/4/5)
+│       │   ├── lossy.rs        # Lossy propio entero: DCT 8x8 v3 (submodo 6 y compat. 3/4/5) + utilidades pub(crate)
+│       │   ├── lossy_intra.rs  # Lossy v4 (submodo 7): intra 8x8/4x4 (6 modos + MPM), DCT 4x4, trellis RDO, rANS 12 ctx, matrices YCoCg-R y deblocking q<=65
 │       │   ├── predict.rs      # Predictores espaciales (None, Left, Up, Avg, Paeth, MED) y cuantización de lazo cerrado (ε)
 │       │   ├── motion.rs       # Bloques 8x8: SKIP, Diamond Search (±8 px) con salida temprana, semilla vecina y empaquetado compacto 2 bits + delta MV
 │       │   └── audio_lpc.rs    # Lifting Mid/Side exacto y predictor lineal entero adaptativo (órdenes 0..=3) lossless y lossy cuantizado
@@ -66,8 +67,8 @@
 │       │   └── rans.rs         # rANS 32 bits (M = 4096) sin divisiones, tabla L1 de 4 KiB y modo multicontexto (encode_ctx/RansCtxDecoder)
 │       ├── codec/              # API pública del códec de stickers animados y fijos con audio
 │       │   ├── mod.rs          # Tipos AudioTrack, StickerInput, EncodeOptions, ImageEncodeOptions, DecodedSticker, StickerInfo y exportaciones
-│       │   ├── encoder.rs      # StreamEncoder con doble buffer, encode_image_sticker (submodo 6 + fallback lossless condicional + audio) y clamp_target_fps
-│       │   ├── decoder.rs      # decode_sticker, decode_sticker_streaming y StreamingDecoder (submodos keyframe 0..=6 + audio lossless/lossy)
+│       │   ├── encoder.rs      # StreamEncoder con doble buffer, encode_image_sticker (submodo 7; v3 conservado para A/B) y clamp_target_fps
+│       │   ├── decoder.rs      # decode_sticker, decode_sticker_streaming y StreamingDecoder (submodos keyframe 0..=7 + audio lossless/lossy)
 │       │   └── quality.rs        # Métricas exactas PSNR, MAE, MaxError y verificación bit a bit video/audio
 │       └── bench/                # Benchmarking y escenas reproducibles
 │           ├── mod.rs            # Runner comparativo: Sello vs WebP lossless lvl 6, APNG, GIF, WebM VP9 y H.264 RGB
@@ -93,7 +94,7 @@
 │   ├── pwa-maskable-512x512.png  # Icono PWA maskable 512×512
 │   ├── apple-touch-icon.png      # Icono iOS 180×180
 │   └── wasm/
-│       └── sello_wasm.wasm       # Binario Rust WebAssembly compilado (166 KB, Imports: [])
+│       └── sello_wasm.wasm       # Binario Rust WebAssembly compilado (204.2 KB / 209097 bytes, Imports: [])
 ├── .env.example                  # Plantilla de variables de entorno web
 ├── .gitignore                    # Exclusiones de Git
 └── src/                          # PWA local-first Sello Studio (React 19 + TypeScript + Tailwind v4)

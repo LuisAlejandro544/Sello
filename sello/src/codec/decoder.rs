@@ -23,6 +23,9 @@ use crate::math::lossy::{
     decode_lossy_dct_v2, decode_lossy_dct_v3, decode_lossy_ycocg_420, lossy_plane_coeff_count,
     unpack_alpha_1bit,
 };
+use crate::math::lossy_intra::{
+    IntraPlaneV4Encoded, decode_ac_plane_v4_ctx, decode_ac_plane_v4_plain, decode_lossy_intra_v4,
+};
 use crate::math::motion::{
     BLOCK_SIZE, BlockMode, build_motion_prediction_into, deserialize_block_modes,
     deserialize_block_modes_compact,
@@ -370,6 +373,146 @@ fn decode_keyframe(payload: &[u8], width: usize, height: usize, epsilon: u8) -> 
                 &ac_planes[1],
                 &dc_planes[2],
                 &ac_planes[2],
+                alpha_plane.as_deref(),
+                width,
+                height,
+                quality,
+                chroma,
+            )
+        }
+        // Submodo 7: YCoCg-R + Intra 8x8/4x4 + DCT v4 + rANS AC 12 ctx + Deblocking q<=65
+        7 => {
+            if payload.len() < 4 {
+                return Err("Cabecera truncada en keyframe intra DCT v4 (submodo 7)".into());
+            }
+            let quality = payload[1];
+            let alpha_mode = payload[2];
+            let chroma = ChromaMode::from_u8(payload[3])?;
+            if quality == 0 || quality > 100 {
+                return Err(format!("Calidad lossy inválida en submodo 7: {quality}"));
+            }
+            if alpha_mode > 2 {
+                return Err(format!("Modo alpha inválido en submodo 7: {alpha_mode}"));
+            }
+            pos = 4;
+
+            let alpha_plane = match alpha_mode {
+                0 => None,
+                1 => {
+                    let comp_filters = read_len_prefixed(payload, &mut pos)?;
+                    let comp_res = read_len_prefixed(payload, &mut pos)?;
+                    let filters = decompress_bytes(comp_filters)?;
+                    let residuals = decompress_i16_plane(comp_res, pixel_count)?;
+                    Some(decode_plane_adaptive(
+                        &filters, &residuals, width, height, 0, 0, 255,
+                    )?)
+                }
+                2 => {
+                    let comp_alpha = read_len_prefixed(payload, &mut pos)?;
+                    let packed = decompress_bytes(comp_alpha)?;
+                    Some(unpack_alpha_1bit(&packed, pixel_count)?)
+                }
+                _ => unreachable!(),
+            };
+
+            let decompress_fast = |data: &[u8]| -> Result<Vec<u8>, String> {
+                if data.is_empty() {
+                    return Err("Bloque rápido vacío en submodo 7".into());
+                }
+                match data[0] {
+                    0 => Ok(data[1..].to_vec()),
+                    1 => crate::entropy::rans::decode(&data[1..]),
+                    tag => Err(format!("Etiqueta rápida desconocida en submodo 7: {tag}")),
+                }
+            };
+
+            let cw = match chroma {
+                ChromaMode::Sub420 => width.div_ceil(2),
+                ChromaMode::Full444 => width,
+            };
+            let ch = match chroma {
+                ChromaMode::Sub420 => height.div_ceil(2),
+                ChromaMode::Full444 => height,
+            };
+
+            let mut decoded_planes = Vec::with_capacity(3);
+            for (pw, ph) in [(width, height), (cw, ch), (cw, ch)] {
+                let mb_count = pw.div_ceil(LOSSY_BLOCK) * ph.div_ceil(LOSSY_BLOCK);
+                if pos >= payload.len() {
+                    return Err("split_tag truncado en submodo 7".into());
+                }
+                let split_tag = payload[pos];
+                pos += 1;
+                let split_flags = match split_tag {
+                    0 => vec![0u8; mb_count],
+                    1 => {
+                        let comp_sp = read_len_prefixed(payload, &mut pos)?;
+                        let packed = decompress_fast(comp_sp)?;
+                        let expected_bytes = mb_count.div_ceil(8);
+                        if packed.len() != expected_bytes {
+                            return Err(format!(
+                                "Bitmap split_flags inválido en submodo 7: {} (esperados {expected_bytes})",
+                                packed.len()
+                            ));
+                        }
+                        let mut sf = Vec::with_capacity(mb_count);
+                        for i in 0..mb_count {
+                            sf.push((packed[i >> 3] >> (i & 7)) & 1);
+                        }
+                        sf
+                    }
+                    t => return Err(format!("split_tag inválido en submodo 7: {t}")),
+                };
+
+                let total_blocks: usize = split_flags
+                    .iter()
+                    .map(|&s| if s == 0 { 1usize } else { 4usize })
+                    .sum();
+
+                let comp_modes = read_len_prefixed(payload, &mut pos)?;
+                let mode_syms = decompress_fast(comp_modes)?;
+                if mode_syms.len() != total_blocks {
+                    return Err(format!(
+                        "Cantidad de modos intra inválida en submodo 7: {} (esperados {total_blocks})",
+                        mode_syms.len()
+                    ));
+                }
+
+                let comp_dc = read_len_prefixed(payload, &mut pos)?;
+                let dc_vals = decompress_i16_plane(comp_dc, total_blocks)?;
+
+                let comp_tok = read_len_prefixed(payload, &mut pos)?;
+                let comp_bits = read_len_prefixed(payload, &mut pos)?;
+                if comp_tok.is_empty() {
+                    return Err("Bloque de tokens AC vacío en submodo 7".into());
+                }
+                let extra_bits = decompress_bytes(comp_bits)?;
+                let (ac_8x8, ac_4x4) = match comp_tok[0] {
+                    0 => {
+                        let raw_tokens = decompress_fast(&comp_tok[1..])?;
+                        decode_ac_plane_v4_plain(&raw_tokens, &extra_bits, &split_flags)?
+                    }
+                    1 => decode_ac_plane_v4_ctx(&comp_tok[1..], &extra_bits, &split_flags)?,
+                    t => {
+                        return Err(format!(
+                            "Modo de tokens AC desconocido en submodo 7: {t}"
+                        ));
+                    }
+                };
+
+                decoded_planes.push(IntraPlaneV4Encoded {
+                    split_flags,
+                    mode_syms,
+                    dc_vals,
+                    ac_8x8,
+                    ac_4x4,
+                });
+            }
+
+            decode_lossy_intra_v4(
+                &decoded_planes[0],
+                &decoded_planes[1],
+                &decoded_planes[2],
                 alpha_plane.as_deref(),
                 width,
                 height,

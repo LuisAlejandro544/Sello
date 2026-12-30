@@ -39,6 +39,9 @@ use crate::math::lossy::{
     AC_NUM_CTX, ChromaMode, encode_ac_rle_eob_ctx, encode_lossy_dct_v3, pack_alpha_1bit,
     pad_transparent_rgb,
 };
+use crate::math::lossy_intra::{
+    AC_V4_NUM_CTX, encode_ac_plane_v4_ctx, encode_lossy_intra_v4,
+};
 use crate::math::motion::{
     BLOCK_SIZE, BlockMode, build_motion_prediction_into, find_best_block_mode_with_hint,
     serialize_block_modes, serialize_block_modes_compact,
@@ -255,6 +258,140 @@ fn encode_keyframe_lossy(rgba: &[u8], width: usize, height: usize, quality: u8) 
         write_len_prefixed(&mut payload, &comp_tokens);
         write_len_prefixed(&mut payload, &comp_bits);
     }
+    Ok(payload)
+}
+
+/// Codifica una secuencia de bytes eligiendo entre `Raw` y `rANS` orden 0 (sin `LZ-Sello`).
+fn compress_bytes_fast(input: &[u8]) -> Vec<u8> {
+    if input.len() >= 16 {
+        let r = rans::encode(input);
+        if r.len() < input.len() {
+            let mut v = Vec::with_capacity(1 + r.len());
+            v.push(1u8);
+            v.extend_from_slice(&r);
+            return v;
+        }
+    }
+    let mut v = Vec::with_capacity(1 + input.len());
+    v.push(0u8);
+    v.extend_from_slice(input);
+    v
+}
+
+/// Empaqueta `split_flags` (`0`/`1`) a 1 bit por macrobloque (LSB-first).
+fn pack_split_flags_1bit(flags: &[u8]) -> Vec<u8> {
+    let mut packed = vec![0u8; flags.len().div_ceil(8)];
+    for (i, &f) in flags.iter().enumerate() {
+        if f != 0 {
+            packed[i >> 3] |= 1u8 << (i & 7);
+        }
+    }
+    packed
+}
+
+/// Codifica un keyframe con el modo lossy propio **`submodo 7`**
+/// (`YCoCg-R + Intra 8×8/4×4 + DCT v4 + Trellis RDO + rANS 12 ctx + Deblocking q<=65`).
+fn encode_keyframe_lossy_v4(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    quality: u8,
+) -> Result<Vec<u8>, String> {
+    let q = quality.clamp(1, 100);
+    let chroma = ChromaMode::for_quality(q);
+
+    let mut has_transparent = false;
+    let mut has_semitransparent = false;
+    for px in rgba.chunks_exact(4) {
+        if px[3] == 0 {
+            has_transparent = true;
+        } else if px[3] < 255 {
+            has_semitransparent = true;
+            break;
+        }
+    }
+    let alpha_mode = if has_semitransparent {
+        1u8 // 8-bit lossless
+    } else if has_transparent {
+        2u8 // binario 1-bit exacto
+    } else {
+        0u8 // completamente opaco
+    };
+
+    let mut payload = Vec::with_capacity(rgba.len() / 12 + 64);
+    payload.push(7u8); // submodo 7 = YCoCg-R + Intra 8x8/4x4 + DCT v4
+    payload.push(q);
+    payload.push(alpha_mode);
+    payload.push(chroma as u8);
+
+    match alpha_mode {
+        1 => {
+            let a_plane: Vec<i16> = rgba.chunks_exact(4).map(|px| px[3] as i16).collect();
+            let (filters, residuals, _) =
+                encode_plane_adaptive(&a_plane, width, height, 0, 0, 255);
+            let comp_filters = compress_bytes(&filters);
+            let comp_res = compress_i16_plane(&residuals);
+            write_len_prefixed(&mut payload, &comp_filters);
+            write_len_prefixed(&mut payload, &comp_res);
+        }
+        2 => {
+            let packed = pack_alpha_1bit(rgba);
+            let comp_alpha = compress_bytes(&packed);
+            write_len_prefixed(&mut payload, &comp_alpha);
+        }
+        _ => {}
+    }
+
+    let padded_buf;
+    let dct_rgba: &[u8] = if has_transparent {
+        padded_buf = pad_transparent_rgb(rgba, width, height);
+        &padded_buf
+    } else {
+        rgba
+    };
+
+    let intra = encode_lossy_intra_v4(dct_rgba, width, height, q, chroma);
+    for plane in [&intra.y, &intra.co, &intra.cg] {
+        // 1. split_flags (`tag 0` = todos 8x8 sin payload; `tag 1` = bitmap 1-bit comprimido).
+        if plane.split_flags.iter().any(|&s| s != 0) {
+            payload.push(1u8);
+            let packed = pack_split_flags_1bit(&plane.split_flags);
+            let comp_sp = compress_bytes_fast(&packed);
+            write_len_prefixed(&mut payload, &comp_sp);
+        } else {
+            payload.push(0u8);
+        }
+
+        // 2. Modos intra relativos a MPM (`0..=5`).
+        let comp_modes = compress_bytes_fast(&plane.mode_syms);
+        write_len_prefixed(&mut payload, &comp_modes);
+
+        // 3. Coeficientes DC residuales (ya predichos espacialmente).
+        let comp_dc = compress_i16_plane(&plane.dc_vals);
+        write_len_prefixed(&mut payload, &comp_dc);
+
+        // 4. Tokens AC: elige el menor entre `tag 0` (Raw/rANS o0) y `tag 1` (rANS 12 contextos).
+        let ac_enc = encode_ac_plane_v4_ctx(&plane.ac_8x8, &plane.ac_4x4, &plane.split_flags)?;
+        let base_tok = compress_bytes_fast(&ac_enc.tokens);
+        let ctx_tok = rans::encode_ctx(&ac_enc.tokens, &ac_enc.contexts, AC_V4_NUM_CTX)?;
+        let comp_tok = if ctx_tok.len() < base_tok.len() {
+            let mut v = Vec::with_capacity(1 + ctx_tok.len());
+            v.push(1u8);
+            v.extend_from_slice(&ctx_tok);
+            v
+        } else {
+            let mut v = Vec::with_capacity(1 + base_tok.len());
+            v.push(0u8);
+            v.extend_from_slice(&base_tok);
+            v
+        };
+        write_len_prefixed(&mut payload, &comp_tok);
+
+        // 5. Extra bits (signo y magnitud) con compresor ligero.
+        let comp_bits = compress_extra_bits(&ac_enc.extra_bits);
+        write_len_prefixed(&mut payload, &comp_bits);
+    }
+
     Ok(payload)
 }
 
@@ -926,18 +1063,41 @@ pub fn encode_sticker(input: &StickerInput, options: &EncodeOptions) -> Result<V
     Ok(cursor.into_inner())
 }
 
+/// Codifica un sticker de imagen fija usando explícitamente **`submodo 6`** (`DCT 8×8 v3`)
+/// cuando `options.lossy_quality` es `Some(q)` (útil para comparativas A/B frente a `submodo 7`).
+pub fn encode_image_sticker_v3(
+    rgba: &[u8],
+    width: u16,
+    height: u16,
+    audio: Option<&AudioTrack>,
+    options: &ImageEncodeOptions,
+) -> Result<Vec<u8>, String> {
+    encode_image_sticker_inner(rgba, width, height, audio, options, false)
+}
+
 /// Codifica un sticker de imagen fija (1 fotograma `RGBA8`) con audio opcional comprimido.
 ///
-/// Usa el modo lossy propio `YCoCg-R + DCT 8×8 v3` (`submodo 6`: escala `Co`/`Cg` real,
-/// `rANS` multicontexto en AC, alpha binario `1 bit` + *edge padding* y `extra_bits` ligero)
-/// cuando `options.lossy_quality` es `Some(q)`, con fallback automático a lossless exacto (`ε=0`)
-/// en calidades altas (`q >= 88`) o cuando el resultado lossy es grande respecto a la imagen.
+/// Usa el modo lossy propio **`submodo 7`** (`YCoCg-R + Intra 8×8/4×4 + DCT v4 + Trellis RDO
+/// + rANS AC 12 ctx + Deblocking q<=65`) cuando `options.lossy_quality` es `Some(q)`, con
+/// fallback automático a lossless exacto (`ε=0`) en `q >= 88` o cuando el resultado lossy es
+/// grande respecto a la imagen.
 pub fn encode_image_sticker(
     rgba: &[u8],
     width: u16,
     height: u16,
     audio: Option<&AudioTrack>,
     options: &ImageEncodeOptions,
+) -> Result<Vec<u8>, String> {
+    encode_image_sticker_inner(rgba, width, height, audio, options, true)
+}
+
+fn encode_image_sticker_inner(
+    rgba: &[u8],
+    width: u16,
+    height: u16,
+    audio: Option<&AudioTrack>,
+    options: &ImageEncodeOptions,
+    use_v4_intra: bool,
 ) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 || width > MAX_WIDTH || height > MAX_HEIGHT {
         return Err(format!(
@@ -989,8 +1149,9 @@ pub fn encode_image_sticker(
         flags |= FLAG_LOSSY_AUDIO;
     }
 
+    // En modo lossy `pad_transparent_rgb` ya reemplaza `A == 0`; evita copiar RGBA dos veces.
     let cleaned;
-    let frame_slice: &[u8] = if options.clean_alpha {
+    let frame_slice: &[u8] = if options.clean_alpha && options.lossy_quality.is_none() {
         let mut buf = rgba.to_vec();
         clean_transparent_rgb(&mut buf);
         cleaned = buf;
@@ -1002,13 +1163,23 @@ pub fn encode_image_sticker(
     let pixel_count = width as usize * height as usize;
     let (key_payload, used_lossy) = match options.lossy_quality {
         Some(q) => {
-            let lossy_payload =
-                encode_keyframe_lossy(frame_slice, width as usize, height as usize, q)?;
+            let lossy_payload = if use_v4_intra {
+                encode_keyframe_lossy_v4(frame_slice, width as usize, height as usize, q)?
+            } else {
+                encode_keyframe_lossy(frame_slice, width as usize, height as usize, q)?
+            };
             // Solo ejecuta el codificador lossless completo cuando tiene sentido real
             // (calidad muy alta o archivo lossy grande), evitando doble CPU en fotos q<=85.
             if q >= 88 || lossy_payload.len() >= pixel_count / 2 {
+                let lossless_input = if options.clean_alpha {
+                    let mut buf = rgba.to_vec();
+                    clean_transparent_rgb(&mut buf);
+                    buf
+                } else {
+                    rgba.to_vec()
+                };
                 let lossless_payload =
-                    encode_keyframe(frame_slice, width as usize, height as usize, 0).0;
+                    encode_keyframe(&lossless_input, width as usize, height as usize, 0).0;
                 if lossless_payload.len() <= lossy_payload.len() {
                     (lossless_payload, false)
                 } else {

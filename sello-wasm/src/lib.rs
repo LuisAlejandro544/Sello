@@ -5,7 +5,7 @@
 //! Web Worker, app web o sitio externo que quiera renderizar stickers `.sllo`.
 //!
 //! Toda la aritmética de compresión y descompresión ocurre dentro de `sello`
-//! usando enteros deterministas (`submodo 6`, `DCT 8×8 v3`, `rANS` multicontexto).
+//! usando enteros deterministas (`submodo 7`, `Intra 8×8/4×4`, `DCT v4`, `rANS` 12 ctx).
 
 use std::cell::RefCell;
 
@@ -16,7 +16,7 @@ use sello::container::{
     FLAG_CLEAN_ALPHA, FLAG_HAS_AUDIO, FLAG_LOOP, FLAG_LOSSY, FLAG_NEAR_LOSSLESS,
 };
 
-const VERSION: &str = "Sello Core 0.2.0 (WASM · DCT 8×8 v3 / submodo 6)";
+const VERSION: &str = "Sello Core 0.3.0 (WASM · Intra 8×8/4×4 / submodo 7)";
 
 /// Estado interno reutilizable en el hilo único de ejecución WebAssembly.
 #[derive(Default)]
@@ -154,7 +154,7 @@ pub extern "C" fn sello_version_len() -> usize {
 /// Codifica un buffer `RGBA8` (`width × height × 4`) en un archivo binario `.sllo`.
 ///
 /// - `quality`: `1..=100` (ignorado si `lossless != 0`).
-/// - `lossless`: `1` fuerza modo exacto bit a bit (`ε=0`); `0` usa `DCT 8×8 v3` (`submodo 6`).
+/// - `lossless`: `1` fuerza modo exacto bit a bit (`ε=0`); `0` usa `Intra 8×8/4×4` (`submodo 7`).
 /// - `clean_alpha`: `1` limpia RGB oculto donde `alpha == 0`.
 ///
 /// Devuelve `0` en éxito (bytes `.sllo` en `sello_result_ptr/len`) o `1` en error.

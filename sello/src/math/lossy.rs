@@ -21,7 +21,7 @@ pub const LOSSY_BLOCK: usize = 8;
 const SEQ_FROM_HAD: [usize; 8] = [0, 4, 6, 2, 3, 7, 5, 1];
 
 /// Orden de escaneo zigzag para bloques de `8×8` `(fila_freq, col_freq)`.
-const ZIGZAG_8X8: [(usize, usize); 64] = [
+pub(crate) const ZIGZAG_8X8: [(usize, usize); 64] = [
     (0, 0),
     (0, 1),
     (1, 0),
@@ -97,7 +97,7 @@ pub struct LossyEncodedPlanes {
 
 /// División entera con redondeo simétrico al entero más cercano.
 #[inline]
-fn div_round_i32(val: i32, divisor: i32) -> i32 {
+pub(crate) fn div_round_i32(val: i32, divisor: i32) -> i32 {
     let half = divisor / 2;
     if val >= 0 {
         (val + half) / divisor
@@ -205,7 +205,7 @@ fn wht_2d_inverse(block: &mut [i32; 64]) {
 }
 
 /// Submuestreo cromático `4:2:0` entero promediando bloques `2×2` con borde replicado.
-fn downsample_420(plane: &[i16], width: usize, height: usize) -> (Vec<i16>, usize, usize) {
+pub(crate) fn downsample_420(plane: &[i16], width: usize, height: usize) -> (Vec<i16>, usize, usize) {
     let cw = width.div_ceil(2);
     let ch = height.div_ceil(2);
     let mut out = Vec::with_capacity(cw * ch);
@@ -226,7 +226,7 @@ fn downsample_420(plane: &[i16], width: usize, height: usize) -> (Vec<i16>, usiz
 }
 
 /// Reescalado `4:2:0 -> 4:4:4` bilineal entero simétrico para suavizar transiciones cromáticas.
-fn upsample_420(chroma: &[i16], cw: usize, ch: usize, width: usize, height: usize) -> Vec<i16> {
+pub(crate) fn upsample_420(chroma: &[i16], cw: usize, ch: usize, width: usize, height: usize) -> Vec<i16> {
     let mut out = Vec::with_capacity(width * height);
     for y in 0..height {
         let cy0 = y / 2;
@@ -880,7 +880,7 @@ fn dct_1d_8_forward_raw(x: &[i32; 8], out: &mut [i32; 8]) {
 ///
 /// Evita truncar entre la pasada de filas y la pasada de columnas; el resultado se
 /// cuantiza directamente usando `step * 4096` para máxima precisión en bordes y texto.
-fn dct_2d_forward_raw(block: &mut [i32; 64]) {
+pub(crate) fn dct_2d_forward_raw(block: &mut [i32; 64]) {
     let mut src = [0i32; 8];
     let mut dst = [0i32; 8];
     for r in 0..8 {
@@ -927,7 +927,7 @@ fn dct_1d_8_inverse_raw(y: &[i32; 8], out: &mut [i32; 8]) {
 ///
 /// Retiene 6 bits fraccionarios extra tras la pasada de columnas (`div 64` en lugar
 /// de `div 512`) y divide entre `4096` al final (`64 × 4096 = 512 × 512`).
-fn dct_2d_inverse_precise(block: &mut [i32; 64]) {
+pub(crate) fn dct_2d_inverse_precise(block: &mut [i32; 64]) {
     let mut src = [0i32; 8];
     let mut dst = [0i32; 8];
     for c in 0..8 {

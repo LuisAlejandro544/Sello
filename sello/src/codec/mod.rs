@@ -9,7 +9,9 @@ pub use decoder::{
     BorrowedStreamEvent, StreamEvent, StreamingDecoder, decode_sticker, decode_sticker_streaming,
     inspect_sticker,
 };
-pub use encoder::{StreamEncoder, clamp_target_fps, encode_image_sticker, encode_sticker};
+pub use encoder::{
+    StreamEncoder, clamp_target_fps, encode_image_sticker, encode_image_sticker_v3, encode_sticker,
+};
 pub use quality::{QualityReport, compare_audio_pcm16, compare_frames_rgba};
 
 use crate::container::header::SelloHeader;

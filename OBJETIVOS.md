@@ -14,7 +14,7 @@ Crear un contenedor y códec binario propio para **stickers animados y clips cor
 - **Reproducción instantánea en gama baja:** cabecera fija, keyframes periódicos, índice de salto (*seek table*) y aritmética 100 % entera para compatibilidad determinista entre **32 bits** y **64 bits** (ARM, x86, futuro WASM).
 - **Independencia total:** sin WebP, sin VP9/H.264/HEVC dentro del formato ni dependencias con licencias copyleft (solo `clap` y `crc32fast`, ambas `MIT OR Apache-2.0`).
 
-> La interfaz web del proyecto permanece intencionalmente como un simple **Hello World**. Todo el desarrollo funcional ocurre en la herramienta **CLI en Rust** (`sello/`).
+> Además del CLI en Rust (`sello/`), el proyecto incluye la **PWA WebAssembly `Sello Studio`** (`src/` + `sello-wasm/`, `public/wasm/sello_wasm.wasm` de `204.2 KB`, 100 % local en el navegador con `Imports: []`) y la app Android `Sello Studio` (`android/` + `sello-jni/`).
 
 ---
 
@@ -89,12 +89,14 @@ Cada plano o bloque elige el método más pequeño entre:
 4. Mapeo **ZigZag** + **RLE0 + Golomb-Rice adaptativo** (o bytes separados + LZ/rANS).
 5. Chunks independientes para seek y arranque inmediato del sonido junto al fotograma 0.
 
-### 3.8. Modo **`lossy` propio** para imágenes (`submodo 6` actual, `submodos 3/4/5` retrocompatibles, 100 % entero)
+### 3.8. Modo **`lossy` propio** para imágenes (`submodo 7` actual, `submodos 3..=6` retrocompatibles, 100 % entero)
 1. Conversión con `YCoCg-R` existente y modo cromático adaptativo: **`4:4:4`** completo para `quality >= 90` (evita sangrado en bordes y texto) y submuestreo **`4:2:0`** entero para `quality < 90`.
-2. Transformada **`DCT 8×8` entera sin doble redondeo intermedio** (`dct_2d_forward_raw` con cuantización escalada `× 4096` y `dct_2d_inverse_precise` con 6 bits fraccionarios extra, cero punto flotante, determinista en 32/64 bits).
-3. Matrices perceptuales de cuantización `8×8` (`LUMA_QUANT_8X8` y `CHROMA_QUANT_8X8` **escaladas `2×` en `Co`/`Cg` para compensar el doble rango dinámico de `YCoCg-R`**), **zona muerta suavizada (*dead-zone*)** en AC (`1/2` en `q>=98`, `7/16` en `q=88..=97`, `3/8` en `q=70..=87`, `1/3` en `q<70`) y **predicción DC realmente 2D (`MED` sobre `L`, `U`, `UL`)**.
-4. Coeficientes **`AC` por bloque en orden zigzag** con **`EOB`**, **`ZRL`** (16 ceros) y tokens **`(zero_run, cat)`** comprimidos con **`rANS` multicontexto de 4 bandas de frecuencia** (o fallback orden 0/LZ si es menor en imágenes diminutas) + `extra_bits` comprimido de forma ligera (`compress_extra_bits`, sin `LZ-Sello` en bits aleatorios).
-5. **Alpha inteligente** (`0 = opaco`, `1 = 8-bit lossless` si hay semitransparencias, `2 = binario 1-bit` empaquetado + comprimido si solo hay `0`/`255`), ***edge padding* automático** en `A=0` (8 pasadas enteras antes de la DCT para eliminar halos en recortes) y **fallback condicional a lossless** (`q>=88` o `lossy >= width*height/2`). Se mantiene decodificación de `submodo 3` (`WHT 8×8`), `submodo 4` (`DCT v1`) y `submodo 5` (`DCT v2`).
+2. **Predicción intra espacial `8×8` / `4×4` (`lossy_intra.rs`):** 6 modos direccionales/planos (`DC`, `Vertical`, `Horizontal`, `DiagDownLeft`, `DiagDownRight`, `Planar`) con codificación relativa **MPM** (*Most Probable Mode*).
+3. **Partición adaptativa `8×8` / `4×4` en luminancia (`Y`):** decide por bloque entre `8×8` y cuatro subbloques `4×4` mediante costo RDO entero (`SSD + λ · bits`), manteniendo `8×8` en crominancia (`Co`, `Cg`). Las transformadas `DCT 8×8` y **`DCT 4×4` enteras** comparten la misma escala ortonormal (`step_raw = step × 2048` en `4×4`), sin punto flotante y deterministas en 32/64 bits.
+4. **Matrices `YCoCg-R` recalibradas y cuantización trellis / RDO simple:** `LUMA_QUANT_YCOCGR_8X8`, `CHROMA_QUANT_YCOCGR_8X8` (`2×` para compensar el doble rango de `Co`/`Cg`) y `LUMA_QUANT_YCOCGR_4X4`, combinadas con `trellis_optimize_ac` (evalúa caída a 0, reducción en 1 y poda `EOB` de bloque completo cuando `q < 98`).
+5. **Modelado de contexto `rANS` en `AC` (`12` contextos):** `4` bandas de frecuencia × `3` estados del coeficiente previo (`AC_V4_NUM_CTX = 12`) con fallback plano en streams diminutos + `extra_bits` comprimido de forma ligera (`compress_extra_bits`).
+6. **Filtro *deblocking* entero adaptativo (`q <= 65`):** suaviza escalones pequeños en bordes `8×8` y splits `4×4` de luminancia respetando bordes fuertes reales y fronteras transparentes (`alpha == 0`).
+7. **Alpha inteligente** (`0 = opaco`, `1 = 8-bit lossless`, `2 = binario 1-bit` empaquetado + comprimido) y ***edge padding* automático** en `A=0`. Se mantiene decodificación retrocompatible de `submodo 3` (`WHT 8×8`), `submodo 4` (`DCT v1`), `submodo 5` (`DCT v2`) y `submodo 6` (`DCT v3`).
 
 ---
 
