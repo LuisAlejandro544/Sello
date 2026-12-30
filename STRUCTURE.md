@@ -1,0 +1,97 @@
+# Estructura del Repositorio
+
+Árbol real de archivos del proyecto **Sello** (`.sllo`) y función de cada carpeta y módulo.
+
+```text
+.
+├── .github/
+│   └── workflows/
+│       ├── rust.yml              # GitHub Actions manual (workflow_dispatch): CLI Termux/Android ARM64/ARMv7 y Linux x86_64
+│       └── android-apk.yml       # GitHub Actions manual (workflow_dispatch): libsello_jni.so + libwebp v1.6.0 + APK Sello Studio
+├── sello-jni/                    # Crate Rust cdylib aislado: puente JNI 0.22.5 + APNG/GIF para Arena de Benchmarks
+│   ├── Cargo.toml                # Dependencias permisivas: sello, jni 0.22.5, png 0.18.1, gif 0.14.2
+│   └── src/
+│       ├── lib.rs                # API JNI de reproducción IDX1/audio, encode streaming, inspección y benchmarks
+│       ├── competitors.rs        # Encode/decode real de APNG lossless y GIF animado (sin tocar el formato .sllo)
+│       └── json.rs               # Utilidades mínimas de escape JSON sin dependencias extra
+├── android/                      # App Android Sello Studio (Kotlin 2.5.0, AGP 9.5.3, Gradle 9.6.0, Compose BOM 2026.11.01)
+│   ├── build.gradle.kts          # Plugins raíz (Kotlin integrado en AGP 9.5)
+│   ├── settings.gradle.kts
+│   ├── gradle/libs.versions.toml # Catálogo de versiones actualizadas
+│   └── app/
+│       ├── build.gradle.kts      # ABIs arm64-v8a y armeabi-v7a, minSdk 24, CMake libwebp
+│       └── src/main/
+│           ├── cpp/              # CMakeLists.txt + webp_bench_jni.c (libwebp v1.6.0 BSD-3-Clause)
+│           └── java/com/sello/app/
+│               ├── MainActivity.kt
+│               ├── nativebridge/ # SelloNative.kt y WebpBenchNative.kt
+│               ├── model/        # Models.kt
+│               ├── media/        # VideoExtractor.kt y MediaCodecBenchmark.kt (H.264/VP9 OS sin GPL)
+│               ├── data/         # SelloRepository.kt
+│               └── ui/           # Tema, componentes comunes y 5 pantallas (Galería, Reproductor, Convertidor, Bench, Sistema)
+├── sello/                        # Crate principal en Rust 1.101.0 (edición 2024)
+│   ├── Cargo.toml                # Dependencias permisivas (clap, crc32fast) y perfil release con strip=true
+│   ├── Cargo.lock                # Versiones exactas bloqueadas por Cargo
+│   └── src/
+│       ├── lib.rs                # Biblioteca pública del núcleo puro para JNI/Android
+│       ├── main.rs               # Punto de entrada CLI y pruebas de integración (lossless, streaming, near-lossless, visor)
+│       ├── cli.rs                # Subcomandos (encode, decode, info, view, bench, doctor, menu) y puente externo opcional con ffmpeg
+│       ├── menu.rs               # Asistente interactivo de consola para elegir videos de galería en Termux y convertirlos
+│       ├── doctor.rs             # Diagnóstico de OS, arquitectura 32/64 bits, núcleos, RAM, almacenamiento Termux y códecs FFmpeg
+│       ├── progress.rs           # Barra de progreso en vivo (%, frames, FPS, ETA y tamaño acumulado) por stderr
+│       ├── viewer.rs             # Visor ANSI TrueColor en streaming con medios bloques (▀) y tablero para transparencia
+│       ├── container/            # Capa del formato binario .sllo
+│       │   ├── mod.rs            # Magic "SELLO\0\x01\0", límites v1 (1024x1024, 60fps, 60s), flags y presets de resolución
+│       │   ├── header.rs         # Cabecera fija de 48 bytes (little-endian) + validación + CRC32
+│       │   ├── index.rs          # Tabla de índice temporal IDX1 con CRC32 para arranque y seek instantáneo
+│       │   └── io.rs             # Lectura y escritura de chunks en streaming (Keyframe, Delta, Audio) con CRC32
+│       ├── math/                 # Matemática 100 % entera (sin punto flotante, determinista en 32/64 bits)
+│       │   ├── mod.rs            # Exportación de primitivas matemáticas
+│       │   ├── color.rs          # Transformada reversible YCoCg-R, planos RGBA directos y limpieza de RGB con alpha=0
+│       │   ├── predict.rs        # Predictores espaciales (None, Left, Up, Avg, Paeth, MED) y cuantización de lazo cerrado (ε)
+│       │   ├── motion.rs         # Bloques 8x8: detección SKIP y Diamond Search entero (±8 px)
+│       │   └── audio_lpc.rs      # Lifting Mid/Side exacto y predictor lineal entero adaptativo (órdenes 0..=3)
+│       ├── entropy/              # Codificadores entrópicos propios sin librerías de compresión externas
+│       │   ├── mod.rs            # ZigZag (i16/i32) y selector automático (Raw, rANS, LZ-Sello, LZ+rANS, RLE0+Rice)
+│       │   ├── bits.rs           # Escritor y lector de bits LSB-first
+│       │   ├── rice.rs           # RLE para ceros + Golomb-Rice adaptativo con escape acotado
+│       │   ├── lz.rs             # LZ-Sello: compresor LZ77 compacto con ventana de 64 KiB
+│       │   └── rans.rs           # rANS real de 32 bits (M = 4096) con tabla L1 de 4 KiB
+│       ├── codec/                # API pública del códec de stickers animados con audio
+│       │   ├── mod.rs            # Tipos AudioTrack, StickerInput, EncodeOptions, DecodedSticker y StickerInfo
+│       │   ├── encoder.rs        # StreamEncoder<W: Write + Seek> (RAM mínima: 1 frame) y encode_sticker
+│       │   ├── decoder.rs        # decode_sticker, decode_sticker_streaming (1 frame en RAM) e inspect_sticker
+│       │   └── quality.rs        # Métricas exactas PSNR, MAE, MaxError y verificación bit a bit video/audio
+│       └── bench/                # Benchmarking y escenas reproducibles
+│           ├── mod.rs            # Runner comparativo: Sello vs WebP lossless lvl 6, APNG, GIF, WebM VP9 y H.264 RGB
+│           └── synthetic.rs      # Generador determinista de stickers sintéticos (gráfico y tipo video) con audio estéreo
+├── setup_termux.sh               # Instalador ligero para Termux: baja el binario desde GitHub Releases (sin instalar Rust)
+├── OBJETIVOS.md                  # Especificación y metas del formato .sllo
+├── ROADMAP.md                    # Hoja de ruta (prioridad actual: app Android .APK)
+├── README.md                     # Documentación principal del proyecto
+├── STRUCTURE.md                  # Este archivo
+├── GUIA_TERMUX.md                # Guía completa de instalación, menú, CLI y benchmarks en Termux
+├── README_AI.md                  # Punto de entrada rápido para IAs
+├── AI_CONTEXT.md                 # Contexto técnico, estado actual y problemas conocidos
+├── AGENTS.md                     # Reglas obligatorias para agentes de IA
+├── index.html                    # Entrada web (Hello World)
+├── metadata.json                 # Metadatos del proyecto web
+├── package.json                  # Dependencias de la plantilla web Vite/React
+├── tsconfig.json                 # Configuración TypeScript de la plantilla web
+├── vite.config.ts                # Configuración Vite de la plantilla web
+├── .env.example                  # Plantilla de variables de entorno web
+├── .gitignore                    # Exclusiones de Git
+└── src/                          # Plantilla web mantenida intencionalmente como Hello World
+    ├── App.tsx                   # Renderiza únicamente "Hello World"
+    ├── index.css                 # Importación de Tailwind CSS
+    └── main.tsx                  # Arranque React
+```
+
+---
+
+## Notas clave de arquitectura
+
+- **Cero dependencias de códec dentro de `.sllo`:** `container/`, `math/`, `entropy/` y `codec/` usan únicamente `std` y `crc32fast`.
+- **Puente externo aislado:** toda invocación a `ffmpeg` vive exclusivamente en `sello/src/cli.rs` y `sello/src/bench/mod.rs`.
+- **Artefactos temporales excluidos:** `sello/target/` no debe permanecer en el repositorio (se limpia siempre con `cargo clean`).
+- **Base lista para `.APK`:** `codec/` ya soporta *streaming* en lectura y escritura con aritmética entera, facilitando envolverlo como librería nativa (`cdylib` / JNI) para `arm64-v8a` y `armeabi-v7a`.

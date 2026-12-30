@@ -5,11 +5,11 @@
 //! incluso en dispositivos de gama baja de 32 y 64 bits.
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::container::header::{HEADER_SIZE, SelloHeader};
-use crate::container::index::deserialize_index;
+use crate::container::index::{IndexEntry, deserialize_index};
 use crate::container::io::{CHUNK_HEADER_SIZE, ChunkType, read_chunk};
 use crate::entropy::{decompress_bytes, decompress_i16_plane, decompress_i32_audio};
 use crate::math::audio_lpc::{decode_audio_channel, mid_side_to_stereo};
@@ -422,4 +422,300 @@ where
     }
 
     Ok(header)
+}
+
+/// Evento emitido por [`StreamingDecoder`] durante la reproducción en tiempo real.
+#[derive(Debug, Clone)]
+pub enum StreamEvent {
+    /// Fotograma de video `RGBA8` decodificado en streaming.
+    Frame {
+        frame_index: u32,
+        timestamp_ms: u32,
+        is_keyframe: bool,
+        rgba: Vec<u8>,
+    },
+    /// Chunk de audio `PCM16` intercalado listo para enviar a `AudioTrack`.
+    Audio {
+        timestamp_ms: u32,
+        samples: Vec<i16>,
+    },
+}
+
+/// Decodificador en streaming orientado a reproductores nativos (Android/JNI).
+///
+/// Mantiene únicamente **1 fotograma de referencia** en RAM, verifica CRC32 en
+/// cada chunk, decodifica tanto video como audio sincronizado y soporta saltos
+/// aleatorios instantáneos apoyados en la tabla de índice `IDX1`.
+pub struct StreamingDecoder {
+    reader: BufReader<File>,
+    header: SelloHeader,
+    index: Vec<IndexEntry>,
+    pos: u64,
+    frame_idx: u32,
+    prev_frame: Option<Vec<u8>>,
+    buffered_event: Option<StreamEvent>,
+}
+
+impl StreamingDecoder {
+    /// Abre un archivo `.sllo`, valida la cabecera fija (48 B) y carga la tabla `IDX1`.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let mut file = File::open(path)
+            .map_err(|e| format!("No se pudo abrir {}: {e}", path.display()))?;
+        let file_len = file
+            .metadata()
+            .map_err(|e| format!("No se pudieron leer metadatos de {}: {e}", path.display()))?
+            .len();
+
+        let mut hdr_buf = [0u8; HEADER_SIZE];
+        file.read_exact(&mut hdr_buf)
+            .map_err(|e| format!("Error leyendo cabecera Sello: {e}"))?;
+        let header = SelloHeader::from_bytes(&hdr_buf)?;
+
+        if header.index_offset < HEADER_SIZE as u64 || header.index_offset > file_len {
+            return Err("Offset de tabla de índice fuera de rango".into());
+        }
+
+        // Lee y verifica la tabla IDX1 ubicada al final del archivo.
+        file.seek(SeekFrom::Start(header.index_offset))
+            .map_err(|e| format!("Error buscando tabla IDX1: {e}"))?;
+        let mut idx_bytes = Vec::new();
+        file.read_to_end(&mut idx_bytes)
+            .map_err(|e| format!("Error leyendo tabla IDX1: {e}"))?;
+        let index = deserialize_index(&idx_bytes)?;
+
+        // Regresa al inicio de los chunks para comenzar reproducción en streaming.
+        file.seek(SeekFrom::Start(HEADER_SIZE as u64))
+            .map_err(|e| format!("Error posicionando cursor inicial: {e}"))?;
+
+        Ok(Self {
+            reader: BufReader::new(file),
+            header,
+            index,
+            pos: HEADER_SIZE as u64,
+            frame_idx: 0,
+            prev_frame: None,
+            buffered_event: None,
+        })
+    }
+
+    /// Cabecera validada del archivo abierto.
+    pub fn header(&self) -> &SelloHeader {
+        &self.header
+    }
+
+    /// Entradas verificadas de la tabla de índice temporal `IDX1`.
+    pub fn index(&self) -> &[IndexEntry] {
+        &self.index
+    }
+
+    /// Reinicia la lectura desde el comienzo del archivo (incluye audio inicial).
+    pub fn reset(&mut self) -> Result<(), String> {
+        self.reader
+            .seek(SeekFrom::Start(HEADER_SIZE as u64))
+            .map_err(|e| format!("Error reiniciando reproductor: {e}"))?;
+        self.pos = HEADER_SIZE as u64;
+        self.frame_idx = 0;
+        self.prev_frame = None;
+        self.buffered_event = None;
+        Ok(())
+    }
+
+    /// Salta a `target_frame` usando el keyframe `IDX1` más cercano (`<= target_frame`).
+    pub fn seek_to_frame(&mut self, target_frame: u32) -> Result<(), String> {
+        if self.header.frame_count == 0 {
+            return Ok(());
+        }
+        let clamped = target_frame.min(self.header.frame_count - 1);
+        if clamped == 0 {
+            return self.reset();
+        }
+
+        let kf = self
+            .index
+            .iter()
+            .rev()
+            .find(|e| e.is_keyframe && e.frame_index <= clamped)
+            .copied()
+            .ok_or_else(|| "No se encontró keyframe previo en la tabla IDX1".to_string())?;
+
+        if kf.chunk_offset < HEADER_SIZE as u64 || kf.chunk_offset >= self.header.index_offset {
+            return Err("Offset de keyframe fuera de rango en IDX1".into());
+        }
+
+        self.reader
+            .seek(SeekFrom::Start(kf.chunk_offset))
+            .map_err(|e| format!("Error saltando a keyframe {}: {e}", kf.frame_index))?;
+        self.pos = kf.chunk_offset;
+        self.frame_idx = kf.frame_index;
+        self.prev_frame = None;
+        self.buffered_event = None;
+
+        // Decodifica en silencio desde el keyframe hasta alcanzar exactamente `clamped`.
+        loop {
+            match self.read_raw_next_event(false)? {
+                Some(ev @ StreamEvent::Frame { frame_index, .. }) => {
+                    if frame_index >= clamped {
+                        self.buffered_event = Some(ev);
+                        break;
+                    }
+                }
+                Some(StreamEvent::Audio { .. }) => continue,
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// Devuelve el siguiente evento (`Frame` o `Audio`), o `Ok(None)` al llegar a `IDX1`.
+    pub fn next_event(&mut self) -> Result<Option<StreamEvent>, String> {
+        if let Some(ev) = self.buffered_event.take() {
+            return Ok(Some(ev));
+        }
+        self.read_raw_next_event(true)
+    }
+
+    fn read_raw_next_event(&mut self, decode_audio: bool) -> Result<Option<StreamEvent>, String> {
+        loop {
+            if self.pos >= self.header.index_offset {
+                return Ok(None);
+            }
+
+            let mut ch_hdr = [0u8; CHUNK_HEADER_SIZE];
+            self.reader
+                .read_exact(&mut ch_hdr)
+                .map_err(|e| format!("Chunk truncado en streaming: {e}"))?;
+            let chunk_type = ChunkType::from_u8(ch_hdr[0])?;
+            let timestamp_ms =
+                u32::from_le_bytes([ch_hdr[2], ch_hdr[3], ch_hdr[4], ch_hdr[5]]);
+            let payload_len =
+                u32::from_le_bytes([ch_hdr[6], ch_hdr[7], ch_hdr[8], ch_hdr[9]]) as usize;
+            let stored_crc =
+                u32::from_le_bytes([ch_hdr[10], ch_hdr[11], ch_hdr[12], ch_hdr[13]]);
+
+            let end_pos = self
+                .pos
+                .checked_add(CHUNK_HEADER_SIZE as u64 + payload_len as u64)
+                .ok_or_else(|| "Desbordamiento de tamaño de chunk".to_string())?;
+            if end_pos > self.header.index_offset {
+                return Err("Un chunk invade la tabla de índice".into());
+            }
+
+            if matches!(chunk_type, ChunkType::Audio) && !decode_audio {
+                self.reader
+                    .seek(SeekFrom::Current(payload_len as i64))
+                    .map_err(|e| format!("Error omitiendo audio en seek: {e}"))?;
+                self.pos = end_pos;
+                continue;
+            }
+
+            let mut payload = vec![0u8; payload_len];
+            self.reader
+                .read_exact(&mut payload)
+                .map_err(|e| format!("Payload de chunk truncado: {e}"))?;
+
+            let mut hasher = Hasher::new();
+            hasher.update(&payload);
+            if hasher.finalize() != stored_crc {
+                return Err(format!("CRC32 inválido en offset {}", self.pos));
+            }
+            self.pos = end_pos;
+
+            let width = self.header.width as usize;
+            let height = self.header.height as usize;
+
+            match chunk_type {
+                ChunkType::Keyframe => {
+                    let frame = decode_keyframe(&payload, width, height, self.header.epsilon)?;
+                    let idx = self.frame_idx;
+                    self.prev_frame = Some(frame.clone());
+                    self.frame_idx += 1;
+                    return Ok(Some(StreamEvent::Frame {
+                        frame_index: idx,
+                        timestamp_ms,
+                        is_keyframe: true,
+                        rgba: frame,
+                    }));
+                }
+                ChunkType::Delta => {
+                    let prev = self
+                        .prev_frame
+                        .as_ref()
+                        .ok_or_else(|| "Delta frame encontrado antes de un keyframe".to_string())?;
+                    let frame =
+                        decode_delta_frame(&payload, prev, width, height, self.header.epsilon)?;
+                    let idx = self.frame_idx;
+                    self.prev_frame = Some(frame.clone());
+                    self.frame_idx += 1;
+                    return Ok(Some(StreamEvent::Frame {
+                        frame_index: idx,
+                        timestamp_ms,
+                        is_keyframe: false,
+                        rgba: frame,
+                    }));
+                }
+                ChunkType::Audio => {
+                    if self.header.audio_channels == 0 {
+                        return Err(
+                            "Chunk de audio inesperado en archivo sin pista de audio".into(),
+                        );
+                    }
+                    let samples = decode_audio_chunk(self.header.audio_channels, &payload)?;
+                    return Ok(Some(StreamEvent::Audio {
+                        timestamp_ms,
+                        samples,
+                    }));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::{EncodeOptions, encode_sticker};
+    use crate::synthetic::{SyntheticScene, generate_synthetic_sticker};
+
+    #[test]
+    fn streaming_decoder_emite_video_audio_y_permite_seek() {
+        let input = generate_synthetic_sticker(SyntheticScene::Grafico, 64, 64, 10, 30, true);
+        let opts = EncodeOptions {
+            epsilon: 0,
+            gop_size: 4,
+            clean_alpha: false,
+            loop_playback: true,
+        };
+        let encoded = encode_sticker(&input, &opts).unwrap();
+        let path = std::env::temp_dir().join("sello_stream_dec_test.sllo");
+        std::fs::write(&path, &encoded).unwrap();
+
+        let mut dec = StreamingDecoder::open(&path).unwrap();
+        let mut frame_count = 0usize;
+        let mut audio_samples = 0usize;
+        while let Some(ev) = dec.next_event().unwrap() {
+            match ev {
+                StreamEvent::Frame { frame_index, rgba, .. } => {
+                    assert_eq!(rgba, input.frames[frame_index as usize]);
+                    frame_count += 1;
+                }
+                StreamEvent::Audio { samples, .. } => {
+                    audio_samples += samples.len();
+                }
+            }
+        }
+        assert_eq!(frame_count, 10);
+        assert_eq!(audio_samples, input.audio.as_ref().unwrap().samples.len());
+
+        // Seek exacto al fotograma 6 (entre keyframes 4 y 8).
+        dec.seek_to_frame(6).unwrap();
+        match dec.next_event().unwrap().unwrap() {
+            StreamEvent::Frame { frame_index, rgba, .. } => {
+                assert_eq!(frame_index, 6);
+                assert_eq!(rgba, input.frames[6]);
+            }
+            StreamEvent::Audio { .. } => panic!("Se esperaba frame 6 tras seek"),
+        }
+
+        let _ = std::fs::remove_file(&path);
+    }
 }

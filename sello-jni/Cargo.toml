@@ -1,0 +1,31 @@
+# Crate nativo JNI para la app Android de Sello.
+# Depende del núcleo puro `sello` y añade únicamente librerías permisivas
+# (MIT OR Apache-2.0) para el puente JNI y los códecs competidores del benchmark.
+
+[package]
+name = "sello-jni"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.101"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "sello_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Núcleo puro del formato .sllo (sin WebP/VP9/H.264/FFmpeg).
+sello = { path = "../sello" }
+# Puente JNI seguro en su última versión (MIT OR Apache-2.0).
+jni = "0.22.5"
+# Códecs competidores aislados exclusivamente para la pantalla de Benchmarks:
+# APNG lossless (MIT OR Apache-2.0).
+png = "0.18.1"
+# GIF animado LZW + NeuQuant (MIT OR Apache-2.0).
+gif = "0.14.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

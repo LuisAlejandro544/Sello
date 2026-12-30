@@ -11,13 +11,11 @@
 //! - `viewer`: visor nativo ANSI TrueColor de medios bloques (`▀`) en streaming.
 //! - `menu`: interfaz interactiva de consola para elegir videos de la galería en Termux.
 
+use sello::{codec, container, entropy, math};
+
 mod bench;
 mod cli;
-mod codec;
-mod container;
 mod doctor;
-mod entropy;
-mod math;
 mod menu;
 mod progress;
 mod viewer;
