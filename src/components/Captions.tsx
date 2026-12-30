@@ -1,6 +1,6 @@
-// Subtítulos cinéticos grandes para TikTok (zona segura inferior, alto contraste).
+// Subtítulos cinéticos estilo karaoke (palabra activa resaltada) en zona segura inferior de TikTok.
 import React from 'react';
-import { spring, useCurrentFrame, useVideoConfig } from 'remotion';
+import { interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
 
 interface CaptionsProps {
   lines: Array<{
@@ -19,14 +19,20 @@ export const Captions: React.FC<CaptionsProps> = ({ lines }) => {
   const active = lines.find((l) => frame >= l.from && frame < l.to);
   if (!active) return null;
 
+  const span = Math.max(1, active.to - active.from);
+  const local = frame - active.from;
   const pop = spring({
-    frame: frame - active.from,
+    frame: local,
     fps,
-    config: { damping: 14, stiffness: 260, mass: 0.7 },
+    config: { damping: 13, stiffness: 280, mass: 0.65 },
   });
-
   const accent = active.color ?? '#FF6B1A';
-  const parts = active.highlight ? active.text.split(active.highlight) : [active.text];
+  const words = active.text.split(' ');
+  const activeWordIdx = Math.min(
+    words.length - 1,
+    Math.floor(interpolate(local, [0, span * 0.88], [0, words.length], { extrapolateRight: 'clamp' }))
+  );
+  const hlTokens = new Set((active.highlight ?? '').toLowerCase().split(/\s+/).map((t) => t.replace(/[.,:!?¡¿]/g, '')).filter(Boolean));
 
   return (
     <div
@@ -34,52 +40,51 @@ export const Captions: React.FC<CaptionsProps> = ({ lines }) => {
         position: 'absolute',
         left: 56,
         right: 84,
-        bottom: 148,
+        bottom: 146,
         display: 'flex',
         justifyContent: 'center',
       }}
     >
       <div
         style={{
-          transform: `translateY(${(1 - pop) * 26}px) scale(${0.92 + pop * 0.08})`,
-          opacity: Math.min(1, pop * 1.4),
-          backgroundColor: 'rgba(9,9,11,0.94)',
-          border: `3px solid ${accent}BB`,
+          transform: `translateY(${(1 - pop) * 24}px) scale(${0.9 + pop * 0.1})`,
+          opacity: Math.min(1, pop * 1.5),
+          backgroundColor: 'rgba(9,9,11,0.95)',
+          border: `3px solid ${accent}CC`,
           borderRadius: 22,
           padding: '18px 28px',
           textAlign: 'center',
-          maxWidth: 900,
+          maxWidth: 910,
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'center',
+          gap: '6px 11px',
         }}
       >
-        <span
-          style={{
-            fontSize: 38,
-            fontWeight: 700,
-            lineHeight: 1.2,
-            letterSpacing: -0.5,
-            color: '#FFFFFF',
-          }}
-        >
-          {active.highlight && parts.length === 2 ? (
-            <>
-              {parts[0]}
-              <span
-                style={{
-                  color: accent,
-                  backgroundColor: `${accent}26`,
-                  borderRadius: 10,
-                  padding: '2px 10px',
-                  fontWeight: 800,
-                }}
-              >
-                {active.highlight}
-              </span>
-              {parts[1]}
-            </>
-          ) : (
-            active.text
-          )}
-        </span>
+        {words.map((word, idx) => {
+          const isReached = idx <= activeWordIdx;
+          const isCurrent = idx === activeWordIdx;
+          const cleanWord = word.replace(/[.,:!?¡¿]/g, '').toLowerCase();
+          const isKey = hlTokens.has(cleanWord);
+          return (
+            <span
+              key={idx}
+              style={{
+                fontSize: 39,
+                fontWeight: isKey || isCurrent ? 800 : 700,
+                lineHeight: 1.18,
+                color: isKey ? accent : isReached ? '#FFFFFF' : 'rgba(255,255,255,0.42)',
+                backgroundColor: isKey && isReached ? `${accent}26` : 'transparent',
+                borderRadius: 8,
+                padding: isKey ? '0px 7px' : '0px 1px',
+                transform: isCurrent ? 'scale(1.07)' : 'scale(1)',
+                display: 'inline-block',
+              }}
+            >
+              {word}
+            </span>
+          );
+        })}
       </div>
     </div>
   );

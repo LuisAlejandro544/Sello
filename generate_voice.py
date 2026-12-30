@@ -1,8 +1,4 @@
-"""
-Genera la narración en español con `edge-tts` (es-MX-JorgeNeural), mide la duración
-exacta de cada escena con `ffprobe`, mezcla un pulso rítmico sutil + SFX sin tapar la voz,
-y escribe `src/data/timeline.json` para que Remotion sincronice cada corte y subtítulo al frame.
-"""
+"""Genera voz en español más dinámica (edge-tts) + cama rítmica 124 BPM + SFX y sincroniza timeline.json."""
 import asyncio
 import json
 import math
@@ -10,44 +6,45 @@ import os
 import struct
 import subprocess
 import wave
-
 import edge_tts
 
-VOICE = "es-MX-JorgeNeural"
-RATE = "+4%"
+VOICE = os.getenv("TTS_VOICE", "es-CO-GonzaloNeural")
+RATE = os.getenv("TTS_RATE", "+18%")
+PITCH = os.getenv("TTS_PITCH", "+3Hz")
 FPS = 30
 SR = 44100
 
+# Guión ágil (~42-48 s), honesto (experimento en CLI, sin clickbait "Deja de usar GIF").
 SCENES = [
     {
         "id": "hook",
-        "pauseAfter": 0.45,
-        "text": "Deja de usar GIF. Mira lo que logra Sello v1, mi formato propio de stickers hecho en Rust. En pruebas de consola CLI, aplasta al GIF hasta ocho punto ocho veces en tamaño.",
+        "pauseAfter": 0.22,
+        "text": "¿Qué pasa si creas tu propio formato de stickers desde cero en Rust? Esto es un experimento real, y en consola CLI ya achica un GIF hasta ocho punto ocho veces.",
     },
     {
         "id": "noMemes",
-        "pauseAfter": 0.45,
-        "text": "Primero, una aclaración honesta. En los benchmarks del CLI no usamos memes de internet. Casi todos ya vienen recomprimidos en JPEG y en baja resolución. Medir un códec con una imagen destruida da datos falsos.",
+        "pauseAfter": 0.22,
+        "text": "Dato honesto: no usamos memes de internet. Casi todos ya vienen rotos por recompresión JPEG y arruinan cualquier prueba real.",
     },
     {
         "id": "grid8",
-        "pauseAfter": 0.45,
-        "text": "Así que probamos ocho imágenes limpias en quinientos doce por quinientos doce: gato, café, gráficos planos, recorte con transparencia y cuatro fotos reales de alta resolución de Wikimedia Commons.",
+        "pauseAfter": 0.22,
+        "text": "Usamos ocho imágenes limpias en quinientos doce por quinientos doce: gato, café, gráficos planos, transparencia y cuatro fotos reales de Wikimedia.",
     },
     {
         "id": "zoomShowcase",
-        "pauseAfter": 0.45,
-        "text": "Mira el nivel de detalle: un retrato cercano con pecas y cabello, macro de gotas en musgo, una guacamaya con plumas ultra saturadas y Times Square lleno de neón y texto diminuto.",
+        "pauseAfter": 0.22,
+        "text": "Mira el detalle: retrato con pecas, gotas en musgo, una guacamaya ultra saturada y Times Square lleno de neón.",
     },
     {
         "id": "bars",
-        "pauseAfter": 0.45,
-        "text": "En el retrato a calidad cuarenta y cinco, Sello v1 pesó nueve punto noventa y cinco kilobytes. Menos que JPEG y diecisiete punto cinco por ciento menos que WebP, decodificando en unos doce milisegundos con matemática entera.",
+        "pauseAfter": 0.22,
+        "text": "En el retrato a calidad cuarenta y cinco, Sello v1 pesó nueve punto noventa y cinco kilobytes: diecisiete punto cinco por ciento menos que WebP, en doce milisegundos.",
     },
     {
         "id": "outro",
-        "pauseAfter": 0.60,
-        "text": "Pero no todo es perfecto. Sello v1 todavía pierde contra AV1 y, en escenas extremas como neón y plumas, queda un poco atrás de WebP. En la Parte dos te muestro cómo vamos a mejorarlo.",
+        "pauseAfter": 0.42,
+        "text": "Igual es un experimento: aún pierde contra AV1 y en neón o plumas gana WebP. Comenta con qué imagen lo probamos en la Parte dos.",
     },
 ]
 
@@ -71,11 +68,12 @@ def get_duration(path: str) -> float:
 
 async def synth_all(voice_dir: str):
     os.makedirs(voice_dir, exist_ok=True)
+    print(f"Usando voz={VOICE} rate={RATE} pitch={PITCH}")
     for sc in SCENES:
         mp3 = os.path.join(voice_dir, f"{sc['id']}.mp3")
         for attempt in range(1, 4):
             try:
-                comm = edge_tts.Communicate(sc["text"], VOICE, rate=RATE)
+                comm = edge_tts.Communicate(sc["text"], VOICE, rate=RATE, pitch=PITCH)
                 await comm.save(mp3)
                 print(f"TTS OK: {mp3}")
                 break
@@ -91,7 +89,7 @@ def make_sfx_bed(total_dur: float, cut_times: list[float], out_wav: str):
     l = [0.0] * n
     r = [0.0] * n
 
-    def add_impact(t0, f0=135.0, f1=38.0, dur=0.36, vol=0.22):
+    def add_impact(t0, f0=145.0, f1=40.0, dur=0.30, vol=0.22):
         i0 = int(t0 * SR)
         ln = int(dur * SR)
         ph = 0.0
@@ -102,14 +100,14 @@ def make_sfx_bed(total_dur: float, cut_times: list[float], out_wav: str):
             u = k / ln
             f = f0 * ((f1 / f0) ** (u ** 0.55))
             ph += 2.0 * math.pi * f / SR
-            s = math.tanh(math.sin(ph) * 1.6) * ((1.0 - u) ** 2.2) * vol
+            s = math.tanh(math.sin(ph) * 1.65) * ((1.0 - u) ** 2.3) * vol
             l[idx] += s
             r[idx] += s
 
-    def add_whoosh(t0, dur=0.24, vol=0.10):
+    def add_whoosh(t0, dur=0.22, vol=0.12):
         i0 = int(t0 * SR)
         ln = int(dur * SR)
-        seed = 1337
+        seed = 2026
         prev = 0.0
         for k in range(ln):
             idx = i0 + k
@@ -118,40 +116,61 @@ def make_sfx_bed(total_dur: float, cut_times: list[float], out_wav: str):
             seed = (1103515245 * seed + 12345) & 0x7FFFFFFF
             noise = (seed / 0x7FFFFFFF) * 2.0 - 1.0
             u = k / ln
-            alpha = 0.08 + 0.30 * math.sin(math.pi * u)
+            alpha = 0.10 + 0.34 * math.sin(math.pi * u)
             prev += alpha * (noise - prev)
-            s = prev * (math.sin(math.pi * u) ** 1.4) * vol
+            s = prev * (math.sin(math.pi * u) ** 1.3) * vol
             l[idx] += s
             r[idx] += s
 
-    def add_tick(t0, vol=0.022, accent=False):
+    def add_hat(t0, vol=0.016, open_hat=False):
         i0 = int(t0 * SR)
-        ln = int(0.04 * SR)
-        f = 880.0 if accent else 580.0
+        ln = int((0.055 if open_hat else 0.025) * SR)
+        seed = 777 + int(t0 * 100)
+        for k in range(ln):
+            idx = i0 + k
+            if idx >= n:
+                break
+            seed = (1103515245 * seed + 12345) & 0x7FFFFFFF
+            noise = (seed / 0x7FFFFFFF) * 2.0 - 1.0
+            u = k / ln
+            s = noise * ((1.0 - u) ** 3.8) * vol
+            l[idx] += s * (0.85 if open_hat else 1.0)
+            r[idx] += s
+
+    def add_synth_blip(t0, freq, dur=0.11, vol=0.032):
+        i0 = int(t0 * SR)
+        ln = int(dur * SR)
         for k in range(ln):
             idx = i0 + k
             if idx >= n:
                 break
             u = k / ln
-            s = math.sin(2.0 * math.pi * f * (k / SR)) * ((1.0 - u) ** 4.2) * vol
+            env = math.sin(math.pi * min(1.0, u * 6.0)) * ((1.0 - u) ** 2.6)
+            s = (math.sin(2.0 * math.pi * freq * (k / SR)) + 0.25 * math.sin(4.0 * math.pi * freq * (k / SR))) * env * vol
             l[idx] += s
             r[idx] += s
 
-    # Pulso suave de fondo (no compite con la voz)
+    # Pulso rítmico 124 BPM sutil y energético (no compite con la voz)
+    beat = 60.0 / 124.0
+    notes = [220.0, 261.63, 293.66, 329.63, 261.63, 329.63, 392.0, 329.63]
     t = 0.0
     bi = 0
     while t < total_dur - 0.1:
-        if bi % 4 == 0:
-            add_impact(t, 82.0, 36.0, 0.18, 0.065)
-        add_tick(t, 0.018 if bi % 2 == 0 else 0.010, accent=(bi % 4 == 0))
-        t += 0.50
+        if bi % 2 == 0:
+            add_impact(t, 92.0, 38.0, 0.16, 0.070 if bi % 4 == 0 else 0.048)
+        if bi % 2 == 1:
+            add_hat(t, 0.015, open_hat=(bi % 4 == 3))
+        add_hat(t + beat * 0.5, 0.008)
+        if bi % 2 == 0:
+            add_synth_blip(t, notes[(bi // 2) % len(notes)], 0.14, 0.024)
+        t += beat
         bi += 1
 
-    # Impacto y whoosh en cada corte de escena
-    add_impact(0.02, 155.0, 34.0, 0.42, 0.24)
+    # Impacto inicial + riser whoosh en cada corte
+    add_impact(0.02, 165.0, 34.0, 0.36, 0.24)
     for ct in cut_times:
-        add_whoosh(max(0.0, ct - 0.20), 0.24, 0.11)
-        add_impact(ct, 130.0, 40.0, 0.28, 0.17)
+        add_whoosh(max(0.0, ct - 0.19), 0.22, 0.12)
+        add_impact(ct, 138.0, 42.0, 0.24, 0.18)
 
     with wave.open(out_wav, "w") as wf:
         wf.setnchannels(2)
@@ -173,7 +192,7 @@ def main():
     cut_times = []
     inputs = []
     filter_parts = []
-    cur_sec = 0.20  # pequeño respiro al inicio
+    cur_sec = 0.12  # arranque casi instantáneo para retención
 
     for idx, sc in enumerate(SCENES):
         mp3 = os.path.join(voice_dir, f"{sc['id']}.mp3")
@@ -181,7 +200,6 @@ def main():
         start_sec = cur_sec
         scene_dur = dur + sc["pauseAfter"]
         end_sec = start_sec + scene_dur
-
         timeline_scenes[sc["id"]] = {
             "startFrame": int(round((0.0 if idx == 0 else start_sec) * FPS)),
             "endFrame": int(round(end_sec * FPS)),
@@ -190,22 +208,18 @@ def main():
         }
         if idx > 0:
             cut_times.append(start_sec)
-
         delay_ms = int(round(start_sec * 1000))
         inputs.extend(["-i", mp3])
         filter_parts.append(
-            f"[{idx}:a]adelay={delay_ms}:all=1,volume=1.18[a{idx}]"
+            f"[{idx}:a]adelay={delay_ms}:all=1,volume=1.22[a{idx}]"
         )
         cur_sec = end_sec
 
     total_dur = cur_sec
     total_frames = int(math.ceil(total_dur * FPS))
-
-    # Ajustar último endFrame exactamente al total
     last_id = SCENES[-1]["id"]
     timeline_scenes[last_id]["endFrame"] = total_frames
 
-    # Asegurar continuidad exacta sin huecos entre escenas
     prev_end = 0
     for sc in SCENES:
         info = timeline_scenes[sc["id"]]
@@ -213,13 +227,12 @@ def main():
         info["durationFrames"] = max(30, info["endFrame"] - prev_end)
         prev_end = info["endFrame"]
 
-    # Generar cama SFX + pulso y mezclar con todas las pistas de voz
     sfx_wav = "public/voice/sfx_bed.wav"
     make_sfx_bed(total_dur, cut_times, sfx_wav)
+
     bed_idx = len(SCENES)
     inputs.extend(["-i", sfx_wav])
-    filter_parts.append(f"[{bed_idx}:a]volume=0.85[bed]")
-
+    filter_parts.append(f"[{bed_idx}:a]volume=0.80[bed]")
     mix_labels = "".join(f"[a{i}]" for i in range(len(SCENES))) + "[bed]"
     filter_parts.append(
         f"{mix_labels}amix=inputs={len(SCENES)+1}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[out]"
@@ -252,11 +265,12 @@ def main():
         "totalFrames": total_frames,
         "totalSeconds": round(total_dur, 2),
         "voice": VOICE,
+        "rate": RATE,
+        "pitch": PITCH,
         "scenes": timeline_scenes,
     }
     with open("src/data/timeline.json", "w") as f:
         json.dump(tl, f, indent=2)
-
     print("TIMELINE OK:", json.dumps(tl, indent=2))
 
 

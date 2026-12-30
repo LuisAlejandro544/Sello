@@ -2,19 +2,8 @@
 
 Entorno aislado en **Remotion** para crear y renderizar videos verticales (`9:16`, `1080×1920 @ 30 fps`) estilo TikTok/Reels/Shorts sobre **Sello v1** (`.sllo`), sin modificar la rama `main`.
 
-## Qué incluye Checkpoint 1 (`v1.1`)
-- **Pre-Release `video-cp1`** — Video MP4 vertical (~42–48 s @ 30 fps, H.264 + AAC) con voz neural en español (`edge-tts` `es-MX-JorgeNeural`), pulso rítmico y SFX de transición, generado automáticamente en GitHub Actions.
-- `docs/GUION_DIA1.md` — Guión de alta retención para **Sello v1** (destacando pruebas en **CLI**, sin mención a teléfono, y por qué se descartaron memes).
-- `public/bench/` + `public/bench/credits.json` — 4 fotos reales de alta resolución de Wikimedia Commons recortadas y escaladas con Lanczos a `512×512 PNG`, con sus licencias exactas.
-- `generate_voice.py` — Genera voz en español, cama SFX sutil y actualiza `src/data/timeline.json` al frame exacto.
-- `src/` — 6 escenas modulares en React/TypeScript con zooms dinámicos y zonas seguras de TikTok.
-- `.skills/remotion/` — Skills oficiales de Remotion (`remotion-dev/skills`).
-- `.github/workflows/render-video.yml` — Workflow **manual (`workflow_dispatch`)** que sintetiza la voz, renderiza el MP4 y lo publica en el Pre-Release `video-cp1`.
-
-## Comandos locales
-```bash
-npm install
-npm run voice
-npm run typecheck
-npm run render:cp1
-```
+## Qué incluye Checkpoint 1 (`v1.2`)
+- **Pre-Release `video-cp1`** — Video MP4 vertical (~42–50 s @ 30 fps, H.264 + AAC) con voz rápida y energética (`es-CO-GonzaloNeural`, `+18%`, `+3Hz`), beat 124 BPM y SFX de transición, renderizado en GitHub Actions.
+- **Sin clickbait:** guión enfocado como experimento honesto en **CLI (`sello --release`)**, con pregunta final para generar comentarios.
+- **Animaciones mejoradas:** subtítulos karaoke palabra por palabra, partículas + pulso 124 BPM, aro punteado giratorio + contador vivo en Scene 1, onda expansiva + shake + scanline en Scene 2, grid 3D en Scene 3, visor de cámara en Scene 4, carrera con conteo + chispas en Scene 5 y CTA animado en Scene 6.
+- **Inputs configurables en GitHub Actions (`workflow_dispatch`):** puedes cambiar `tts_voice`, `tts_rate` y `tts_pitch` directo desde el móvil.

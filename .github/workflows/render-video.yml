@@ -11,6 +11,18 @@ on:
         description: "Tag del Pre-Release donde subir el video"
         required: false
         default: "video-cp1"
+      tts_voice:
+        description: "Voz edge-tts (ej: es-CO-GonzaloNeural, es-ES-AlvaroNeural, es-AR-TomasNeural)"
+        required: false
+        default: "es-CO-GonzaloNeural"
+      tts_rate:
+        description: "Velocidad (ej: +18%)"
+        required: false
+        default: "+18%"
+      tts_pitch:
+        description: "Tono (ej: +3Hz)"
+        required: false
+        default: "+3Hz"
 
 permissions:
   contents: write
@@ -49,7 +61,11 @@ jobs:
       - name: Preparar navegador headless de Remotion
         run: npx remotion browser ensure
 
-      - name: Generar voz en español y sincronizar timeline.json
+      - name: Generar voz rápida en español y sincronizar timeline.json
+        env:
+          TTS_VOICE: ${{ github.event.inputs.tts_voice || 'es-CO-GonzaloNeural' }}
+          TTS_RATE: ${{ github.event.inputs.tts_rate || '+18%' }}
+          TTS_PITCH: ${{ github.event.inputs.tts_pitch || '+3Hz' }}
         run: python3 generate_voice.py
 
       - name: Verificar TypeScript
@@ -73,16 +89,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.inputs.release_tag || 'video-cp1' }}
-          TARGET_BRANCH: ${{ github.event.inputs.branch || 'video' }}
+          VOICE_USED: ${{ github.event.inputs.tts_voice || 'es-CO-GonzaloNeural' }}
+          RATE_USED: ${{ github.event.inputs.tts_rate || '+18%' }}
         run: |
           TARGET_SHA="$(git rev-parse HEAD)"
+          NOTES="Video vertical 1080x1920 @ 30 fps de Sello v1 (rama video, Checkpoint 1 v1.2): gancho honesto de experimento sin clickbait, animaciones mejoradas (karaoke, visor de camara, 3D tilt, chispas, onda expansiva), pulso 124 BPM y voz rapida (${VOICE_USED}, ${RATE_USED})."
           if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Sello Video — Día 1 (Checkpoint 1 v1.2)" --notes "$NOTES"
             gh release upload "$TAG" out/sello_dia1_checkpoint1.mp4 docs/GUION_DIA1.md public/bench/credits.json --clobber
           else
             gh release create "$TAG" \
               --target "$TARGET_SHA" \
               --prerelease \
-              --title "Sello Video — Día 1 (Checkpoint 1 con voz)" \
-              --notes "Video vertical 1080x1920 @ 30 fps para TikTok/Reels/Shorts de Sello v1 (rama video), con voz en español (edge-tts es-MX-JorgeNeural), zooms sobre 4 fotos reales de Wikimedia Commons y guión actualizado (pruebas en CLI, sin mención a teléfono)." \
+              --title "Sello Video — Día 1 (Checkpoint 1 v1.2)" \
+              --notes "$NOTES" \
               out/sello_dia1_checkpoint1.mp4 docs/GUION_DIA1.md public/bench/credits.json
           fi

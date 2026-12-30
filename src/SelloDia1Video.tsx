@@ -1,4 +1,4 @@
-// Orquestador sincronizado al frame con timeline.json (voz real edge-tts + SFX + zooms).
+// Orquestador sincronizado al frame con timeline.json (voz rápida es-CO-GonzaloNeural + SFX 124 BPM + zooms).
 import React from 'react';
 import { Audio, Sequence, interpolate, staticFile, useCurrentFrame } from 'remotion';
 import timeline from './data/timeline.json';
@@ -16,15 +16,16 @@ export const SelloDia1Video: React.FC = () => {
   const s = timeline.scenes;
 
   const captions = [
-    { from: s.hook.startFrame, to: Math.round(s.hook.startFrame + s.hook.durationFrames * 0.5), text: 'Deja de usar GIF: conoce Sello v1 en Rust', highlight: 'Sello v1', color: '#FF6B1A' },
-    { from: Math.round(s.hook.startFrame + s.hook.durationFrames * 0.5), to: s.hook.endFrame, text: 'En el CLI aplasta al GIF hasta 8.8×', highlight: '8.8×', color: '#FF6B1A' },
-    { from: s.noMemes.startFrame, to: Math.round(s.noMemes.startFrame + s.noMemes.durationFrames * 0.5), text: 'En el CLI NO usamos memes de internet', highlight: 'NO usamos memes', color: '#EF4444' },
-    { from: Math.round(s.noMemes.startFrame + s.noMemes.durationFrames * 0.5), to: s.noMemes.endFrame, text: 'Ya vienen rotos en JPEG y baja resolución', highlight: 'rotos en JPEG', color: '#EF4444' },
-    { from: s.grid8.startFrame, to: s.grid8.endFrame, text: 'Probamos 8 imágenes limpias en 512×512 PNG', highlight: '8 imágenes limpias', color: '#22D3EE' },
-    { from: s.zoomShowcase.startFrame, to: s.zoomShowcase.endFrame, text: 'Fotos reales 2.8K–7.4K de Wikimedia Commons', highlight: 'Wikimedia Commons', color: '#FB7185' },
-    { from: s.bars.startFrame, to: Math.round(s.bars.startFrame + s.bars.durationFrames * 0.55), text: 'En retrato q=45 pesa 9.95 KB: −17.5% vs WebP', highlight: '−17.5% vs WebP', color: '#34D399' },
-    { from: Math.round(s.bars.startFrame + s.bars.durationFrames * 0.55), to: s.bars.endFrame, text: 'Decode ~12 ms con aritmética 100% entera', highlight: '~12 ms', color: '#22D3EE' },
-    { from: s.outro.startFrame, to: s.outro.endFrame, text: 'Honestidad: aún pierde con AV1 · Parte 2 pronto', highlight: 'Parte 2', color: '#F59E0B' },
+    { from: s.hook.startFrame, to: Math.round(s.hook.startFrame + s.hook.durationFrames * 0.52), text: '¿Crear mi propio formato en Rust?', highlight: 'propio formato', color: '#22D3EE' },
+    { from: Math.round(s.hook.startFrame + s.hook.durationFrames * 0.52), to: s.hook.endFrame, text: 'Experimento CLI: hasta 8.8× menos que GIF', highlight: '8.8× menos', color: '#34D399' },
+    { from: s.noMemes.startFrame, to: Math.round(s.noMemes.startFrame + s.noMemes.durationFrames * 0.5), text: 'Dato honesto: NO usamos memes', highlight: 'NO usamos memes', color: '#EF4444' },
+    { from: Math.round(s.noMemes.startFrame + s.noMemes.durationFrames * 0.5), to: s.noMemes.endFrame, text: 'El JPEG roto arruina cualquier prueba', highlight: 'JPEG roto', color: '#EF4444' },
+    { from: s.grid8.startFrame, to: s.grid8.endFrame, text: '8 imágenes limpias en 512×512 PNG', highlight: '8 imágenes limpias', color: '#22D3EE' },
+    { from: s.zoomShowcase.startFrame, to: s.zoomShowcase.endFrame, text: 'Retrato, musgo, guacamaya y Times Square', highlight: 'Times Square', color: '#FB7185' },
+    { from: s.bars.startFrame, to: Math.round(s.bars.startFrame + s.bars.durationFrames * 0.56), text: 'Sello v1: 9.95 KB · −17.5% vs WebP', highlight: '−17.5% vs WebP', color: '#34D399' },
+    { from: Math.round(s.bars.startFrame + s.bars.durationFrames * 0.56), to: s.bars.endFrame, text: 'Solo ~12 ms con aritmética entera', highlight: '~12 ms', color: '#22D3EE' },
+    { from: s.outro.startFrame, to: Math.round(s.outro.startFrame + s.outro.durationFrames * 0.54), text: 'Aún pierde contra AV1 y WebP en neón', highlight: 'pierde contra AV1', color: '#F59E0B' },
+    { from: Math.round(s.outro.startFrame + s.outro.durationFrames * 0.54), to: s.outro.endFrame, text: 'Comenta qué imagen probamos en Parte 2', highlight: 'Parte 2', color: '#FF6B1A' },
   ];
 
   const cuts = [s.noMemes.startFrame, s.grid8.startFrame, s.zoomShowcase.startFrame, s.bars.startFrame, s.outro.startFrame];
@@ -32,20 +33,20 @@ export const SelloDia1Video: React.FC = () => {
     if (frame >= cut - 2 && frame <= cut + 5) {
       return Math.max(
         acc,
-        interpolate(frame, [cut - 2, cut, cut + 5], [0, 0.34, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
+        interpolate(frame, [cut - 2, cut, cut + 5], [0, 0.36, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
       );
     }
     return acc;
   }, 0);
 
   let currentAccent = '#FF6B1A';
-  let currentBadge = 'DÍA 01 · SELLO V1';
+  let currentBadge = 'EXPERIMENTO · SELLO V1';
   if (frame >= s.outro.startFrame) {
     currentAccent = '#F59E0B';
     currentBadge = 'BALANCE HONESTO';
   } else if (frame >= s.bars.startFrame) {
     currentAccent = '#34D399';
-    currentBadge = 'LOGRO REAL · CLI';
+    currentBadge = 'RESULTADO REAL · CLI';
   } else if (frame >= s.zoomShowcase.startFrame) {
     currentAccent = '#FB7185';
     currentBadge = 'FOTOS REALES · ZOOM';
@@ -60,31 +61,24 @@ export const SelloDia1Video: React.FC = () => {
   return (
     <FrameChrome accent={currentAccent} badgeText={currentBadge} overlay={<Captions lines={captions} />}>
       <Audio src={staticFile('voice_master.wav')} volume={1} />
-
       <Sequence layout="none" from={s.hook.startFrame} durationInFrames={s.hook.durationFrames}>
         <Scene1Hook duration={s.hook.durationFrames} />
       </Sequence>
-
       <Sequence layout="none" from={s.noMemes.startFrame} durationInFrames={s.noMemes.durationFrames}>
         <Scene2NoMemes duration={s.noMemes.durationFrames} />
       </Sequence>
-
       <Sequence layout="none" from={s.grid8.startFrame} durationInFrames={s.grid8.durationFrames}>
         <Scene3TestImages duration={s.grid8.durationFrames} />
       </Sequence>
-
       <Sequence layout="none" from={s.zoomShowcase.startFrame} durationInFrames={s.zoomShowcase.durationFrames}>
         <Scene4PhotoZoomShowcase duration={s.zoomShowcase.durationFrames} />
       </Sequence>
-
       <Sequence layout="none" from={s.bars.startFrame} durationInFrames={s.bars.durationFrames}>
         <Scene5AchievementBars duration={s.bars.durationFrames} />
       </Sequence>
-
       <Sequence layout="none" from={s.outro.startFrame} durationInFrames={s.outro.durationFrames}>
         <Scene6HonestOutro duration={s.outro.durationFrames} />
       </Sequence>
-
       {flashOpacity > 0 && (
         <div
           style={{
