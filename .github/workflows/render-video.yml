@@ -1,0 +1,88 @@
+name: Render Sello Video (Voice + Release)
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Rama donde vive el proyecto de video"
+        required: false
+        default: "video"
+      release_tag:
+        description: "Tag del Pre-Release donde subir el video"
+        required: false
+        default: "video-cp1"
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout rama de video
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.branch || 'video' }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar FFmpeg, fuentes e edge-tts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-liberation
+          sudo apt-get install -y -qq fonts-jetbrains-mono || true
+          python3 -m pip install -q --upgrade pip edge-tts
+
+      - name: Instalar dependencias Node
+        run: npm ci
+
+      - name: Preparar navegador headless de Remotion
+        run: npx remotion browser ensure
+
+      - name: Generar voz en español y sincronizar timeline.json
+        run: python3 generate_voice.py
+
+      - name: Verificar TypeScript
+        run: npm run typecheck
+
+      - name: Renderizar MP4 vertical con Remotion
+        run: mkdir -p out && npx remotion render src/index.ts SelloDia1CP1 out/sello_dia1_checkpoint1.mp4 --codec=h264 --crf=20 --pixel-format=yuv420p --audio-codec=aac --concurrency=2 --timeout=60000
+
+      - name: Mostrar info del video generado
+        run: |
+          ls -lh out/sello_dia1_checkpoint1.mp4
+          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 out/sello_dia1_checkpoint1.mp4
+
+      - name: Subir artefacto MP4
+        uses: actions/upload-artifact@v4
+        with:
+          name: sello-dia1-checkpoint1
+          path: out/sello_dia1_checkpoint1.mp4
+
+      - name: Publicar Pre-Release en GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.release_tag || 'video-cp1' }}
+          TARGET_BRANCH: ${{ github.event.inputs.branch || 'video' }}
+        run: |
+          TARGET_SHA="$(git rev-parse HEAD)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/sello_dia1_checkpoint1.mp4 docs/GUION_DIA1.md public/bench/credits.json --clobber
+          else
+            gh release create "$TAG" \
+              --target "$TARGET_SHA" \
+              --prerelease \
+              --title "Sello Video — Día 1 (Checkpoint 1 con voz)" \
+              --notes "Video vertical 1080x1920 @ 30 fps para TikTok/Reels/Shorts de Sello v1 (rama video), con voz en español (edge-tts es-MX-JorgeNeural), zooms sobre 4 fotos reales de Wikimedia Commons y guión actualizado (pruebas en CLI, sin mención a teléfono)." \
+              out/sello_dia1_checkpoint1.mp4 docs/GUION_DIA1.md public/bench/credits.json
+          fi
