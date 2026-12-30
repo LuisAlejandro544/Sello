@@ -1,25 +1,35 @@
-# Flujo de integración continua para el proyecto Rust "Sello".
-# Se activa ÚNICAMENTE de forma manual desde la pestaña "Actions" de GitHub
-# (workflow_dispatch) para no consumir minutos en cada cambio.
+# Flujo de integración continua y publicación de Releases para "Sello".
+# Se activa ÚNICAMENTE de forma manual desde la pestaña "Actions" de GitHub.
+# Compila binarios ligeros (~1-2 MB) para Termux/Android (64 y 32 bits) y Linux x86_64,
+# genera sumas SHA256 y los publica directamente en:
+#   https://github.com/LuisAlejandro544/Sello/releases
 
-name: Sello Rust CI
+name: Sello Release & CI
 
 on:
   workflow_dispatch:
     inputs:
-      run_tests:
-        description: "Ejecutar pruebas unitarias (cargo test)"
+      tag:
+        description: "Etiqueta del Release en GitHub (ej. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+        type: string
+      prerelease:
+        description: "Marcar como pre-release"
         required: false
-        default: true
+        default: false
         type: boolean
-      check_targets:
-        description: "Comprobar arquitecturas 64 y 32 bits"
+      run_tests:
+        description: "Ejecutar pruebas unitarias antes de publicar"
         required: false
         default: true
         type: boolean
 
+permissions:
+  contents: write
+
 jobs:
-  check-and-test:
+  verify:
     name: Verificar y probar (Rust 1.101.0)
     runs-on: ubuntu-latest
     defaults:
@@ -43,33 +53,151 @@ jobs:
         if: always()
         run: cargo clean
 
-  cross-targets:
-    name: Comprobar compilación ${{ matrix.target }}
-    if: ${{ github.event.inputs.check_targets != 'false' }}
+  build-linux-x86_64:
+    name: Compilar Linux x86_64 (64 bits)
+    needs: verify
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - x86_64-unknown-linux-gnu
-          - i686-unknown-linux-gnu
-          - aarch64-unknown-linux-gnu
-          - armv7-unknown-linux-gnueabihf
-    defaults:
-      run:
-        working-directory: sello
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Instalar Rust 1.101.0 con target
+      - name: Instalar Rust 1.101.0
         uses: dtolnay/rust-toolchain@1.101.0
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-unknown-linux-gnu
 
-      - name: Verificar tipos y compilación sin enlazar
-        run: cargo check --target ${{ matrix.target }}
+      - name: Compilar binario release
+        working-directory: sello
+        run: cargo build --release --target x86_64-unknown-linux-gnu
 
-      - name: Limpiar artefactos target
+      - name: Preparar archivo de salida
+        run: |
+          mkdir -p dist-release
+          cp sello/target/x86_64-unknown-linux-gnu/release/sello dist-release/sello-linux-x86_64
+          chmod +x dist-release/sello-linux-x86_64
+
+      - name: Limpiar carpeta target
         if: always()
+        working-directory: sello
         run: cargo clean
+
+      - name: Guardar artefacto temporal
+        uses: actions/upload-artifact@v4
+        with:
+          name: sello-linux-x86_64
+          path: dist-release/sello-linux-x86_64
+
+  build-android:
+    name: Compilar Termux/Android (${{ matrix.out_name }})
+    needs: verify
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rust_target: aarch64-linux-android
+            ndk_clang: aarch64-linux-android24-clang
+            out_name: sello-android-arm64
+          - rust_target: armv7-linux-androideabi
+            ndk_clang: armv7a-linux-androideabi24-clang
+            out_name: sello-android-armv7
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.101.0 (${{ matrix.rust_target }})
+        uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Configurar Android NDK r27c
+        id: setup-ndk
+        uses: nttld/setup-ndk@v3
+        with:
+          ndk-version: r27c
+          link-to-sdk: false
+
+      - name: Compilar binario nativo para Termux/Android
+        working-directory: sello
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+          NDK_CLANG: ${{ matrix.ndk_clang }}
+          NDK_PATH: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          NDK_BIN="${NDK_PATH}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export PATH="${NDK_BIN}:${PATH}"
+          if [ "${RUST_TARGET}" = "aarch64-linux-android" ]; then
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_BIN}/${NDK_CLANG}"
+            export CC_aarch64_linux_android="${NDK_BIN}/${NDK_CLANG}"
+            export AR_aarch64_linux_android="${NDK_BIN}/llvm-ar"
+          else
+            export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="${NDK_BIN}/${NDK_CLANG}"
+            export CC_armv7_linux_androideabi="${NDK_BIN}/${NDK_CLANG}"
+            export AR_armv7_linux_androideabi="${NDK_BIN}/llvm-ar"
+          fi
+          cargo build --release --target "${RUST_TARGET}"
+
+      - name: Preparar archivo de salida
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
+          OUT_NAME: ${{ matrix.out_name }}
+        run: |
+          mkdir -p dist-release
+          cp "sello/target/${RUST_TARGET}/release/sello" "dist-release/${OUT_NAME}"
+          chmod +x "dist-release/${OUT_NAME}"
+
+      - name: Limpiar carpeta target
+        if: always()
+        working-directory: sello
+        run: cargo clean
+
+      - name: Guardar artefacto temporal
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.out_name }}
+          path: dist-release/${{ matrix.out_name }}
+
+  publish-release:
+    name: Publicar GitHub Release
+    needs: [build-linux-x86_64, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar scripts y guía del repositorio
+        uses: actions/checkout@v4
+
+      - name: Descargar binarios compilados
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Incluir instalador, guía y sumas SHA256
+        run: |
+          chmod +x release-assets/sello-*
+          cp setup_termux.sh release-assets/setup_termux.sh
+          cp GUIA_TERMUX.md release-assets/GUIA_TERMUX.md
+          (
+            cd release-assets
+            sha256sum sello-* setup_termux.sh > SHA256SUMS.txt
+          )
+          ls -lh release-assets
+
+      - name: Crear o actualizar Release en GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag }}
+          PRERELEASE: ${{ github.event.inputs.prerelease }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "El release ${TAG} ya existe; actualizando archivos..."
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            EXTRA_ARGS=""
+            if [ "${PRERELEASE}" = "true" ]; then
+              EXTRA_ARGS="--prerelease"
+            fi
+            gh release create "${TAG}" release-assets/* \
+              --title "Sello ${TAG}" \
+              --notes "Binarios listos para usar sin instalar Rust. Incluye Termux/Android 64 bits (sello-android-arm64), Termux/Android 32 bits (sello-android-armv7), Linux 64 bits (sello-linux-x86_64), setup_termux.sh, GUIA_TERMUX.md y SHA256SUMS.txt." \
+              ${EXTRA_ARGS}
+          fi

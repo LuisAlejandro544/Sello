@@ -4,21 +4,33 @@ Todo lo necesario para instalar, convertir videos desde tu galería, ver sticker
 
 ---
 
-## 1. Instalación rápida en Termux
+## 1. Instalación rápida en Termux (**sin instalar Rust**)
 
-Desde la carpeta del repositorio en Termux:
+Los binarios listos (~1–2 MB) se publican manualmente en:
+**https://github.com/LuisAlejandro544/Sello/releases**
 
+### Paso A: Crear el Release en GitHub (una sola vez desde el teléfono)
+1. Abre tu repositorio en GitHub → pestaña **Actions**.
+2. Selecciona **Sello Release & CI** → **Run workflow**.
+3. Deja la etiqueta (ej. `v0.1.0`) y pulsa **Run workflow**.
+4. Al terminar, verás en **Releases** los archivos listos:
+   - `sello-android-arm64` (Termux 64 bits)
+   - `sello-android-armv7` (Termux 32 bits)
+   - `sello-linux-x86_64` (Linux 64 bits)
+   - `setup_termux.sh`, `GUIA_TERMUX.md` y `SHA256SUMS.txt`
+
+### Paso B: Instalar en Termux (1 comando, sin Rust)
 ```bash
-chmod +x setup_termux.sh
-./setup_termux.sh
+curl -fSLO https://github.com/LuisAlejandro544/Sello/releases/latest/download/setup_termux.sh && chmod +x setup_termux.sh && ./setup_termux.sh
 ```
 
 El script realiza automáticamente:
 1. Detecta si tu teléfono es **ARM 64 bits** (`aarch64`) o **32 bits** (`armv7l`).
-2. Instala **Rust** y **FFmpeg** (`pkg install rust ffmpeg`).
-3. Pide permiso de almacenamiento (`termux-setup-storage`) para leer tu galería y guardar los stickers en `~/storage/shared/Stickers/`.
-4. Ejecuta `cargo check`, compila en modo *release*, instala el binario en `$PREFIX/bin/sello` y ejecuta **`cargo clean`** para no ocupar espacio extra.
-5. Corre `sello doctor` para comprobar tu dispositivo y los códecs externos.
+2. Instala únicamente **curl** y **FFmpeg** (NO instala el pesado compilador de Rust).
+3. Pide permiso de almacenamiento (`termux-setup-storage`) para leer tu galería y guardar stickers en `~/storage/shared/Stickers/`.
+4. Descarga el binario precompilado desde GitHub Releases, verifica su **SHA256**, lo instala en `$PREFIX/bin/sello` y ejecuta `sello doctor`.
+
+*(Si algún día quieres compilar manualmente desde el código fuente en Termux, puedes usar `./setup_termux.sh --from-source`.)*
 
 ---
 
@@ -119,7 +131,8 @@ sello bench -i mi_video.mp4 --preset tipico --fps 30 --frames 30 --no-external
 ## 5. GitHub Actions (solo ejecución manual)
 
 El flujo `.github/workflows/rust.yml` está configurado exclusivamente con **`workflow_dispatch`** (no se ejecuta solo en cada `push`).
-Para lanzarlo desde el teléfono:
+Para publicar un Release desde el teléfono:
 1. Abre tu repositorio en GitHub → pestaña **Actions**.
-2. Selecciona **Sello Rust CI** → botón **Run workflow**.
-3. Elige si quieres correr pruebas unitarias y verificación en 32 y 64 bits (`x86_64`, `i686`, `aarch64`, `armv7`).
+2. Selecciona **Sello Release & CI** → botón **Run workflow**.
+3. Define el `tag` (por defecto `v0.1.0`), si deseas marcarlo como pre-release y si quieres correr las pruebas unitarias.
+4. Al finalizar, los binarios (`sello-android-arm64`, `sello-android-armv7`, `sello-linux-x86_64`), `setup_termux.sh`, `GUIA_TERMUX.md` y `SHA256SUMS.txt` aparecerán listos en **https://github.com/LuisAlejandro544/Sello/releases**.
