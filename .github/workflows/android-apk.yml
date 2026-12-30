@@ -89,7 +89,7 @@ jobs:
         uses: nttld/setup-ndk@v1
         with:
           ndk-version: r27c
-          local-cache: true
+          local-cache: false
           link-to-sdk: false
 
       - name: Compilar librería nativa Rust (.so)
@@ -101,6 +101,15 @@ jobs:
         run: |
           NDK_BIN="${NDK_PATH}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export PATH="${NDK_BIN}:${PATH}"
+          if [ ! -x "${NDK_BIN}/clang" ]; then
+            echo "Reparando enlaces simbólicos de clang en ${NDK_BIN}..."
+            REAL_CLANG="$(find "${NDK_BIN}" -maxdepth 1 -type f -name 'clang-[0-9]*' -executable | sort -V | tail -n 1)"
+            if [ -n "${REAL_CLANG}" ]; then
+              ln -sf "$(basename "${REAL_CLANG}")" "${NDK_BIN}/clang"
+              ln -sf "$(basename "${REAL_CLANG}")" "${NDK_BIN}/clang++"
+            fi
+          fi
+          "${NDK_BIN}/${NDK_CLANG}" --version
           if [ "${RUST_TARGET}" = "aarch64-linux-android" ]; then
             export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${NDK_BIN}/${NDK_CLANG}"
             export CC_aarch64_linux_android="${NDK_BIN}/${NDK_CLANG}"
