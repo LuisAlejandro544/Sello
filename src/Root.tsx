@@ -1,6 +1,7 @@
-// Registro de composiciones verticales (9:16, 1080×1920 @ 30 fps) para TikTok/Reels/Shorts.
+// Registro dinámico de la composición vertical usando los tiempos exactos de timeline.json.
 import React from 'react';
 import { Composition } from 'remotion';
+import timeline from './data/timeline.json';
 import { SelloDia1Video } from './SelloDia1Video';
 
 export const RemotionRoot: React.FC = () => {
@@ -8,8 +9,8 @@ export const RemotionRoot: React.FC = () => {
     <Composition
       id="SelloDia1CP1"
       component={SelloDia1Video}
-      durationInFrames={540}
-      fps={30}
+      durationInFrames={timeline.totalFrames}
+      fps={timeline.fps}
       width={1080}
       height={1920}
     />

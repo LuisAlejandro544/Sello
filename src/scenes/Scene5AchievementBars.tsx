@@ -1,39 +1,65 @@
-// Escena 4 (13.2s – 18.0s, 144 frames): Carrera de barras portrait_512 (q=45) + cliffhanger a CP2.
+// Escena 5: Carrera de barras portrait_512 (q=45) donde Sello v1 vence a WebP, JPEG y GIF.
 import React from 'react';
-import { interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
+import { Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
 import { PORTRAIT_Q45_BARS } from '../data/benchmarks';
 
-export const Scene4AchievementTeaser: React.FC = () => {
+interface SceneProps {
+  duration: number;
+}
+
+export const Scene5AchievementBars: React.FC<SceneProps> = ({ duration }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  const stampPop = spring({ frame: frame - 58, fps, config: { damping: 10, stiffness: 280, mass: 0.85 } });
-  const nextPop = spring({ frame: frame - 86, fps, config: { damping: 13, stiffness: 220 } });
+  const stampPop = spring({ frame: frame - 90, fps, config: { damping: 10, stiffness: 250, mass: 0.85 } });
+  const zoomPulse = interpolate(frame, [0, duration], [1.0, 1.045], { extrapolateRight: 'clamp' });
   const maxKb = 185.52;
 
   return (
-    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 32 }}>
-      <div>
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'center',
+        gap: 28,
+        transform: `scale(${zoomPulse})`,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 22 }}>
         <div
           style={{
-            fontFamily: '"JetBrains Mono", monospace',
-            fontSize: 25,
-            fontWeight: 700,
-            color: '#34D399',
-            marginBottom: 8,
-            letterSpacing: 1.2,
+            width: 112,
+            height: 112,
+            borderRadius: 22,
+            overflow: 'hidden',
+            border: '3px solid #FF6B1A',
+            flexShrink: 0,
           }}
         >
-          RESULTADO CLI · portrait_512
+          <Img src={staticFile('bench/portrait_512.png')} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
         </div>
-        <div style={{ fontSize: 60, fontWeight: 800, lineHeight: 1.04, letterSpacing: -1.5 }}>
-          <span style={{ color: '#FF6B1A' }}>Sello v4</span> contra todos
+        <div>
+          <div
+            style={{
+              fontFamily: '"JetBrains Mono", monospace',
+              fontSize: 24,
+              fontWeight: 700,
+              color: '#34D399',
+              marginBottom: 6,
+            }}
+          >
+            RESULTADO CLI · portrait_512
+          </div>
+          <div style={{ fontSize: 58, fontWeight: 800, lineHeight: 1.04, letterSpacing: -1.4 }}>
+            <span style={{ color: '#FF6B1A' }}>Sello v1</span> contra todos
+          </div>
         </div>
       </div>
 
       <div
         style={{
-          position: 'relative',
           backgroundColor: 'rgba(24,24,27,0.96)',
           border: '2px solid rgba(255,255,255,0.14)',
           borderRadius: 28,
@@ -45,9 +71,9 @@ export const Scene4AchievementTeaser: React.FC = () => {
       >
         {PORTRAIT_Q45_BARS.map((bar, idx) => {
           const grow = spring({
-            frame: frame - (10 + idx * 11),
+            frame: frame - (10 + idx * 16),
             fps,
-            config: { damping: 15, stiffness: 180 },
+            config: { damping: 14, stiffness: 170 },
           });
           const targetPct = Math.max(14, Math.sqrt(bar.kb / maxKb) * 100);
           const barWidth = targetPct * Math.max(0, grow);
@@ -63,7 +89,6 @@ export const Scene4AchievementTeaser: React.FC = () => {
                     {bar.tag} · {bar.psnr}
                   </span>
                 </div>
-
                 <span
                   style={{
                     fontFamily: '"JetBrains Mono", monospace',
@@ -76,14 +101,7 @@ export const Scene4AchievementTeaser: React.FC = () => {
                 </span>
               </div>
 
-              <div
-                style={{
-                  height: 36,
-                  borderRadius: 12,
-                  backgroundColor: 'rgba(255,255,255,0.08)',
-                  overflow: 'hidden',
-                }}
-              >
+              <div style={{ height: 38, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
                 <div
                   style={{
                     height: '100%',
@@ -97,18 +115,11 @@ export const Scene4AchievementTeaser: React.FC = () => {
           );
         })}
 
-        <div
-          style={{
-            fontFamily: '"JetBrains Mono", monospace',
-            fontSize: 18,
-            color: '#71717A',
-            textAlign: 'right',
-          }}
-        >
+        <div style={{ fontFamily: '"JetBrains Mono", monospace', fontSize: 18, color: '#71717A', textAlign: 'right' }}>
           * Escala visual √ proporcional · valores exactos en KB
         </div>
 
-        {frame >= 58 && (
+        {frame >= 90 && (
           <div
             style={{
               display: 'flex',
@@ -118,12 +129,12 @@ export const Scene4AchievementTeaser: React.FC = () => {
               border: '2px solid #10B981',
               borderRadius: 18,
               padding: '16px 24px',
-              transform: `scale(${interpolate(stampPop, [0, 1], [1.18, 1])})`,
+              transform: `scale(${interpolate(stampPop, [0, 1], [1.14, 1])})`,
               opacity: Math.min(1, stampPop * 1.5),
             }}
           >
             <span style={{ fontSize: 28, fontWeight: 800, color: '#D1FAE5' }}>
-              Sello v4 gana a WebP y JPEG
+              Sello v1 gana a WebP y JPEG
             </span>
             <span
               style={{
@@ -160,34 +171,6 @@ export const Scene4AchievementTeaser: React.FC = () => {
             {chip}
           </div>
         ))}
-      </div>
-
-      <div
-        style={{
-          opacity: Math.max(0, nextPop),
-          transform: `translateY(${(1 - nextPop) * 30}px)`,
-          background: 'linear-gradient(90deg, rgba(255,107,26,0.24), rgba(34,211,238,0.2))',
-          border: '2px solid rgba(255,107,26,0.7)',
-          borderRadius: 20,
-          padding: '20px 26px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-        }}
-      >
-        <span style={{ fontSize: 30, fontWeight: 800, color: '#FAFAFA' }}>
-          ¿Y dónde todavía PIERDE?
-        </span>
-        <span
-          style={{
-            fontFamily: '"JetBrains Mono", monospace',
-            fontSize: 26,
-            fontWeight: 800,
-            color: '#FF6B1A',
-          }}
-        >
-          PARTE 2 →
-        </span>
       </div>
     </div>
   );

@@ -1,5 +1,4 @@
-// Marco visual compartido: fondo oscuro de alto contraste, grilla técnica,
-// barra de progreso superior y zonas seguras para interfaz de TikTok.
+// Marco visual compartido con grilla técnica, progreso superior y zonas seguras de TikTok.
 import React from 'react';
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
 
@@ -12,7 +11,7 @@ interface FrameChromeProps {
 
 export const FrameChrome: React.FC<FrameChromeProps> = ({
   accent = '#FF6B1A',
-  badgeText = 'DÍA 01 · BENCHMARK CLI',
+  badgeText = 'DÍA 01 · SELLO V1',
   overlay,
   children,
 }) => {
@@ -23,9 +22,9 @@ export const FrameChrome: React.FC<FrameChromeProps> = ({
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const gridShiftY = (frame * 1.15) % 64;
-  const glowX = 50 + Math.sin(frame / 28) * 18;
-  const glowY = 26 + Math.cos(frame / 36) * 10;
+  const gridShiftY = (frame * 0.9) % 64;
+  const glowX = 50 + Math.sin(frame / 36) * 18;
+  const glowY = 28 + Math.cos(frame / 44) * 12;
 
   return (
     <AbsoluteFill
@@ -40,7 +39,7 @@ export const FrameChrome: React.FC<FrameChromeProps> = ({
         style={{
           position: 'absolute',
           inset: 0,
-          background: `radial-gradient(circle at ${glowX}% ${glowY}%, ${accent}33 0%, ${accent}10 28%, transparent 62%)`,
+          background: `radial-gradient(circle at ${glowX}% ${glowY}%, ${accent}38 0%, ${accent}12 30%, transparent 64%)`,
         }}
       />
       <div
@@ -49,7 +48,7 @@ export const FrameChrome: React.FC<FrameChromeProps> = ({
           inset: -64,
           transform: `translateY(${gridShiftY}px)`,
           backgroundImage:
-            'linear-gradient(to right, rgba(255,255,255,0.05) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.05) 1px, transparent 1px)',
+            'linear-gradient(to right, rgba(255,255,255,0.048) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.048) 1px, transparent 1px)',
           backgroundSize: '64px 64px',
         }}
       />
@@ -104,18 +103,11 @@ export const FrameChrome: React.FC<FrameChromeProps> = ({
             padding: '10px 20px',
           }}
         >
-          <div
-            style={{
-              width: 14,
-              height: 14,
-              borderRadius: '50%',
-              backgroundColor: accent,
-            }}
-          />
+          <div style={{ width: 14, height: 14, borderRadius: '50%', backgroundColor: accent }} />
           <span
             style={{
               fontFamily: '"JetBrains Mono", monospace',
-              fontSize: 24,
+              fontSize: 23,
               fontWeight: 700,
               letterSpacing: 1.4,
               color: '#F4F4F5',
@@ -128,13 +120,13 @@ export const FrameChrome: React.FC<FrameChromeProps> = ({
         <span
           style={{
             fontFamily: '"JetBrains Mono", monospace',
-            fontSize: 26,
+            fontSize: 25,
             fontWeight: 800,
             color: accent,
             letterSpacing: 1.2,
           }}
         >
-          .SLLO
+          .SLLO v1
         </span>
       </div>
 
@@ -144,7 +136,7 @@ export const FrameChrome: React.FC<FrameChromeProps> = ({
           top: 168,
           left: 56,
           right: 84,
-          bottom: 350,
+          bottom: 345,
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'center',
@@ -152,6 +144,7 @@ export const FrameChrome: React.FC<FrameChromeProps> = ({
       >
         {children}
       </div>
+
       {overlay}
     </AbsoluteFill>
   );

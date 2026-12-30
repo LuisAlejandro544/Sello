@@ -1,0 +1,30 @@
+{
+  "portrait_512": {
+    "title": "File:Woman redhead natural portrait 1.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File:Woman_redhead_natural_portrait_1.jpg",
+    "origSize": "2824x2328",
+    "license": "CC BY 2.0",
+    "pngBytes": 600417
+  },
+  "moss_512": {
+    "title": "File:Water drops moss.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File%3AWater_drops_moss.jpg",
+    "origSize": "3008x2000",
+    "license": "Public domain",
+    "pngBytes": 501545
+  },
+  "macaw_512": {
+    "title": "File:Scarlet macaw ara macao.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File%3AScarlet_macaw_ara_macao.jpg",
+    "origSize": "4292x2861",
+    "license": "CC BY-SA 4.0",
+    "pngBytes": 603644
+  },
+  "city_512": {
+    "title": "File:1 times square night 2013.jpg",
+    "source": "https://commons.wikimedia.org/wiki/File%3A1_times_square_night_2013.jpg",
+    "origSize": "7360x4912",
+    "license": "CC BY-SA 4.0",
+    "pngBytes": 570396
+  }
+}
