@@ -1,0 +1,23 @@
+# Configuración del crate "sello": formato propio de stickers animados con audio.
+# Usa Rust 1.101.0 (edición 2024) y únicamente dependencias permisivas (MIT OR Apache-2.0)
+# sin librerías de WebP ni códecs de video externos dentro del formato.
+
+[package]
+name = "sello"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+description = "Formato binario propio de stickers animados de hasta 60 FPS y 60s con audio y matemática entera en Rust."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# Analizador robusto de argumentos CLI (licencia MIT OR Apache-2.0).
+clap = { version = "4.6", features = ["derive"] }
+# Cálculo rápido de sumas de verificación IEEE CRC32 (licencia MIT OR Apache-2.0).
+crc32fast = "1.5"
+
+[profile.release]
+# Optimización orientada a velocidad de codificación/decodificación y tamaño contenido.
+opt-level = 3
+lto = "thin"
+codegen-units = 1

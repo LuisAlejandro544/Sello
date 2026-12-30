@@ -1,0 +1,75 @@
+# Flujo de integración continua para el proyecto Rust "Sello".
+# Se activa ÚNICAMENTE de forma manual desde la pestaña "Actions" de GitHub
+# (workflow_dispatch) para no consumir minutos en cada cambio.
+
+name: Sello Rust CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Ejecutar pruebas unitarias (cargo test)"
+        required: false
+        default: true
+        type: boolean
+      check_targets:
+        description: "Comprobar arquitecturas 64 y 32 bits"
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  check-and-test:
+    name: Verificar y probar (Rust 1.101.0)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sello
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.101.0
+        uses: dtolnay/rust-toolchain@1.101.0
+
+      - name: Ejecutar cargo check
+        run: cargo check --all-targets
+
+      - name: Ejecutar pruebas unitarias
+        if: ${{ github.event.inputs.run_tests != 'false' }}
+        run: cargo test
+
+      - name: Limpiar artefactos target
+        if: always()
+        run: cargo clean
+
+  cross-targets:
+    name: Comprobar compilación ${{ matrix.target }}
+    if: ${{ github.event.inputs.check_targets != 'false' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - i686-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - armv7-unknown-linux-gnueabihf
+    defaults:
+      run:
+        working-directory: sello
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.101.0 con target
+        uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Verificar tipos y compilación sin enlazar
+        run: cargo check --target ${{ matrix.target }}
+
+      - name: Limpiar artefactos target
+        if: always()
+        run: cargo clean
